@@ -15,6 +15,7 @@ import {
   RoutingRule,
   RuleAction,
   RoutingMode,
+  Subscription,
   TunPrerequisites,
 } from "./types";
 
@@ -35,6 +36,7 @@ export const App: React.FC = () => {
     error_message: null,
   });
   const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [rules, setRules] = useState<RoutingRule[]>([]);
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
@@ -72,9 +74,10 @@ export const App: React.FC = () => {
 
   const loadAllData = async () => {
     try {
-      const [s, p, r, c, l, cs, tp] = await Promise.all([
+      const [s, p, subs, r, c, l, cs, tp] = await Promise.all([
         api.getStatus(),
         api.getProfiles(),
+        api.getSubscriptions(),
         api.getRoutingRules(),
         api.getConfig(),
         api.getLogs(),
@@ -83,6 +86,7 @@ export const App: React.FC = () => {
       ]);
       setStatus(s);
       setProfiles(p);
+      setSubscriptions(subs);
       setRules(r);
       setConfig(c);
       setLogs(l);
@@ -143,7 +147,12 @@ export const App: React.FC = () => {
   };
 
   const handleImportUri = async (uri: string) => {
-    await api.importProfileUri(uri);
+    const trimmed = uri.trim();
+    if (/^https?:\/\//i.test(trimmed)) {
+      await api.importSubscription(trimmed);
+    } else {
+      await api.importProfileUri(trimmed);
+    }
     await loadAllData();
   };
 
@@ -255,6 +264,7 @@ export const App: React.FC = () => {
         {currentTab === "profiles" && (
           <ProfilesView
             profiles={profiles}
+            subscriptions={subscriptions}
             activeProfileId={config?.active_profile_id || status.active_profile?.id || null}
             onSelect={handleSelectProfile}
             onImportUri={handleImportUri}

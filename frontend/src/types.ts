@@ -1,4 +1,4 @@
-export const APP_VERSION = "0.1.34";
+export const APP_VERSION = "0.1.36";
 
 export type ConnectionState = "disconnected" | "starting" | "connected" | "stopping" | "error";
 
@@ -65,6 +65,33 @@ export interface Profile {
   latency_ms?: number;
   only_network_resources?: boolean;
   mtu?: number;
+  subscription_id?: string | null;
+}
+
+export interface SubscriptionUserInfo {
+  upload: number;
+  download: number;
+  total?: number | null;
+  expire?: number | null;
+}
+
+export interface Subscription {
+  id: string;
+  name: string;
+  url: string;
+  update_interval_hours?: number | null;
+  last_updated?: string | null;
+  userinfo?: SubscriptionUserInfo | null;
+  web_page_url?: string | null;
+  support_url?: string | null;
+  announce?: string | null;
+  announce_url?: string | null;
+}
+
+export interface SubscriptionImportResult {
+  subscription: Subscription;
+  imported_count: number;
+  skipped_count: number;
 }
 
 export type RuleAction = "DIRECT" | "VPN";
@@ -119,6 +146,7 @@ export interface AppConfig {
   default_route_action: RuleAction;
   rules: RoutingRule[];
   profiles: Profile[];
+  subscriptions?: Subscription[];
   remote_dns: string;
   direct_dns: string;
   close_to_tray: boolean;

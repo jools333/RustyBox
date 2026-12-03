@@ -5,6 +5,9 @@ use crate::logging::LogEntry;
 use crate::platform::get_os_info;
 use crate::profiles::Profile;
 use crate::routing::{RoutingRule, RuleAction};
+use crate::subscriptions::{
+    fetch_subscription, FetchedSubscription, Subscription, SubscriptionImportResult,
+};
 use crate::tun::TunPrerequisites;
 use crate::vpn::ConnectionStatus;
 use tauri::State;
@@ -365,4 +368,145 @@ pub fn toggle_profile_network_only(
 #[tauri::command]
 pub fn get_detected_work_resources() -> crate::platform::HostsEntries {
     crate::platform::get_system_hosts_entries()
+}
+
+fn find_matching_profile_id(old: &Profile, candidates: &[Profile]) -> Option<String> {
+    candidates
+        .iter()
+        .find(|p| p.name == old.name && p.server == old.server && p.port == old.port)
+        .or_else(|| {
+            candidates
+                .iter()
+                .find(|p| p.server == old.server && p.port == old.port)
+        })
+        .or_else(|| candidates.first())
+        .map(|p| p.id.clone())
+}
+
+fn apply_fetched_subscription(
+    state: &AppState,
+    fetched: FetchedSubscription,
+    is_new: bool,
+) -> Result<SubscriptionImportResult, String> {
+    let sub_id = fetched.subscription.id.clone();
+    let imported_count = fetched.profiles.len();
+    let skipped_count = fetched.skipped_count;
+
+    let current_cfg = state.config.get_config();
+    let old_active = current_cfg
+        .active_profile_id
+        .as_deref()
+        .and_then(|id| state.profiles.get(id))
+        .filter(|p| p.subscription_id.as_deref() == Some(sub_id.as_str()));
+    let old_work = current_cfg
+        .work_profile_id
+        .as_deref()
+        .and_then(|id| state.profiles.get(id))
+        .filter(|p| p.subscription_id.as_deref() == Some(sub_id.as_str()));
+
+    let new_active_id = old_active
+        .as_ref()
+        .and_then(|old| find_matching_profile_id(old, &fetched.profiles));
+    let new_work_id = old_work
+        .as_ref()
+        .and_then(|old| find_matching_profile_id(old, &fetched.profiles));
+    let first_new_id = fetched.profiles.first().map(|p| p.id.clone());
+
+    if is_new {
+        state.subscriptions.add(fetched.subscription.clone());
+    } else {
+        state
+            .subscriptions
+            .update(fetched.subscription.clone())
+            .map_err(|e| e.to_string())?;
+    }
+
+    state
+        .profiles
+        .replace_subscription_profiles(&sub_id, fetched.profiles);
+
+    state
+        .config
+        .update(|c| {
+            c.profiles = state.profiles.list();
+            c.subscriptions = state.subscriptions.list();
+            if let Some(id) = new_active_id {
+                c.active_profile_id = Some(id);
+            } else if c.active_profile_id.is_none() {
+                c.active_profile_id = first_new_id;
+            }
+            if let Some(id) = new_work_id {
+                c.work_profile_id = Some(id);
+            }
+        })
+        .map_err(|e| e.to_string())?;
+
+    Ok(SubscriptionImportResult {
+        subscription: fetched.subscription,
+        imported_count,
+        skipped_count,
+    })
+}
+
+#[tauri::command]
+pub fn get_subscriptions(state: State<'_, AppState>) -> Vec<Subscription> {
+    state.subscriptions.list()
+}
+
+#[tauri::command]
+pub async fn import_subscription(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<SubscriptionImportResult, String> {
+    if let Some(existing) = state.subscriptions.find_by_url(&url) {
+        let fetched = fetch_subscription(&existing.url, Some(&existing.id), Some(&existing.name))
+            .await
+            .map_err(|e| e.to_string())?;
+        return apply_fetched_subscription(&state, fetched, false);
+    }
+
+    let fetched = fetch_subscription(&url, None, None)
+        .await
+        .map_err(|e| e.to_string())?;
+    apply_fetched_subscription(&state, fetched, true)
+}
+
+#[tauri::command]
+pub async fn refresh_subscription(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<SubscriptionImportResult, String> {
+    let existing = state
+        .subscriptions
+        .get(&id)
+        .ok_or_else(|| format!("Subscription not found: {}", id))?;
+    let fetched = fetch_subscription(&existing.url, Some(&existing.id), Some(&existing.name))
+        .await
+        .map_err(|e| e.to_string())?;
+    apply_fetched_subscription(&state, fetched, false)
+}
+
+#[tauri::command]
+pub fn delete_subscription(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.subscriptions.delete(&id).map_err(|e| e.to_string())?;
+    let removed_ids = state.profiles.remove_by_subscription(&id);
+    state
+        .config
+        .update(|c| {
+            c.subscriptions = state.subscriptions.list();
+            c.profiles = state.profiles.list();
+            if let Some(ref active) = c.active_profile_id {
+                if removed_ids.contains(active) {
+                    c.active_profile_id = c.profiles.first().map(|p| p.id.clone());
+                }
+            }
+            if let Some(ref work) = c.work_profile_id {
+                if removed_ids.contains(work) {
+                    c.work_profile_id = None;
+                    c.work_profile_enabled = false;
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }

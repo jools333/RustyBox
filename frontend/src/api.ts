@@ -10,6 +10,8 @@ import {
   Profile,
   RoutingRule,
   RuleAction,
+  Subscription,
+  SubscriptionImportResult,
   TunPrerequisites,
 } from "./types";
 
@@ -231,6 +233,26 @@ export const api = {
   selectProfile: async (id: string): Promise<void> => {
     if (!isTauri()) return;
     return invoke("select_profile", { id });
+  },
+
+  getSubscriptions: async (): Promise<Subscription[]> => {
+    if (!isTauri()) return [];
+    return invoke<Subscription[]>("get_subscriptions");
+  },
+
+  importSubscription: async (url: string): Promise<SubscriptionImportResult> => {
+    if (!isTauri()) throw new Error("Tauri IPC only");
+    return invoke<SubscriptionImportResult>("import_subscription", { url });
+  },
+
+  refreshSubscription: async (id: string): Promise<SubscriptionImportResult> => {
+    if (!isTauri()) throw new Error("Tauri IPC only");
+    return invoke<SubscriptionImportResult>("refresh_subscription", { id });
+  },
+
+  deleteSubscription: async (id: string): Promise<void> => {
+    if (!isTauri()) return;
+    return invoke("delete_subscription", { id });
   },
 
   getRoutingRules: async (): Promise<RoutingRule[]> => {

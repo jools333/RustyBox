@@ -6,6 +6,7 @@ pub mod platform;
 pub mod profiles;
 pub mod routing;
 pub mod secrets;
+pub mod subscriptions;
 pub mod tun;
 pub mod vpn;
 
@@ -82,6 +83,9 @@ pub fn run() {
                     app_state.config.init_android_vault(app.handle());
                     let cfg = app_state.config.get_config();
                     app_state.profiles.set_profiles(cfg.profiles.clone());
+                    app_state
+                        .subscriptions
+                        .set_subscriptions(cfg.subscriptions.clone());
                     app_state.routing.set_rules(cfg.rules.clone());
                 }
             }
@@ -182,6 +186,10 @@ pub fn run() {
             commands::update_profile,
             commands::delete_profile,
             commands::select_profile,
+            commands::get_subscriptions,
+            commands::import_subscription,
+            commands::refresh_subscription,
+            commands::delete_subscription,
             commands::get_routing_rules,
             commands::save_routing_rules,
             commands::add_routing_rule,

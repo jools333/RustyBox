@@ -1038,9 +1038,18 @@ impl CoreManager {
             "udp"
         };
 
+        // sing-box emits "sing-box started" at info level; clamp less-verbose
+        // levels ("warn", "error", "fatal", "panic") to "info" so startup readiness
+        // detection never times out.
+        let effective_log_level = match log_level.trim().to_ascii_lowercase().as_str() {
+            "trace" => "trace",
+            "debug" => "debug",
+            _ => "info",
+        };
+
         let mut final_config = json!({
             "log": {
-                "level": log_level,
+                "level": effective_log_level,
                 "timestamp": true
             },
             "dns": {
@@ -2021,5 +2030,55 @@ mod tests {
                 val_res.err()
             );
         }
+    }
+
+    #[test]
+    fn test_log_level_clamped_to_info_minimum() {
+        let log_mgr = LogManager::default();
+        let core_mgr = CoreManager::new(log_mgr);
+        let profile = Profile::new_vless(
+            "Test".to_string(),
+            "example.com".to_string(),
+            443,
+            crate::profiles::VlessConfig {
+                uuid: "b831381d-6324-4d53-ad4f-8cda98b3f811".to_string(),
+                flow: None,
+                network: Some("tcp".to_string()),
+                tls: true,
+                sni: Some("example.com".to_string()),
+                fingerprint: Some("chrome".to_string()),
+                reality: false,
+                public_key: None,
+                short_id: None,
+            },
+        );
+
+        let err_cfg = core_mgr.generate_singbox_config(
+            &profile,
+            None,
+            RoutingMode::DomainRules,
+            RuleAction::Vpn,
+            &[],
+            "1.1.1.1",
+            "77.88.8.8",
+            "rustybox-tun",
+            1500,
+            "error",
+        );
+        assert_eq!(err_cfg["log"]["level"], "info");
+
+        let debug_cfg = core_mgr.generate_singbox_config(
+            &profile,
+            None,
+            RoutingMode::DomainRules,
+            RuleAction::Vpn,
+            &[],
+            "1.1.1.1",
+            "77.88.8.8",
+            "rustybox-tun",
+            1500,
+            "debug",
+        );
+        assert_eq!(debug_cfg["log"]["level"], "debug");
     }
 }

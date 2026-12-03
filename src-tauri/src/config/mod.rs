@@ -1,6 +1,7 @@
 use crate::profiles::Profile;
 use crate::routing::{RoutingRule, RuleAction};
 use crate::secrets::{write_secure_file, SecretVault};
+use crate::subscriptions::Subscription;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,6 +49,8 @@ pub struct AppConfig {
     pub default_route_action: RuleAction,
     pub rules: Vec<RoutingRule>,
     pub profiles: Vec<Profile>,
+    #[serde(default)]
+    pub subscriptions: Vec<Subscription>,
     pub remote_dns: String,
     pub direct_dns: String,
     pub close_to_tray: bool,
@@ -78,6 +81,7 @@ impl Default for AppConfig {
                 RoutingRule::new("localhost", RuleAction::Direct),
             ],
             profiles: vec![],
+            subscriptions: vec![],
             remote_dns: "1.1.1.1".to_string(),
             direct_dns: "77.88.8.8".to_string(),
             close_to_tray: true,

@@ -1,11 +1,33 @@
 import React, { useState, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Plus, Trash2, Clipboard, Check, Server, FileText, Lock, Pencil, X } from "lucide-react";
-import { Profile, VlessConfig, ShadowsocksConfig, OpenvpnConfig, SshConfig } from "../types";
+import {
+  Plus,
+  Trash2,
+  Clipboard,
+  Check,
+  Server,
+  FileText,
+  Lock,
+  Pencil,
+  X,
+  RefreshCw,
+  ChevronDown,
+  ChevronRight,
+  Globe,
+} from "lucide-react";
+import {
+  Profile,
+  Subscription,
+  VlessConfig,
+  ShadowsocksConfig,
+  OpenvpnConfig,
+  SshConfig,
+} from "../types";
 import { api } from "../api";
 
 interface ProfilesViewProps {
   profiles: Profile[];
+  subscriptions?: Subscription[];
   activeProfileId: string | null;
   onSelect: (id: string) => void;
   onImportUri: (uri: string) => Promise<void>;
@@ -15,8 +37,31 @@ interface ProfilesViewProps {
   onReload?: () => Promise<void>;
 }
 
+const formatBytes = (bytes: number): string => {
+  if (bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const value = bytes / Math.pow(1024, idx);
+  return `${value.toFixed(value >= 100 || idx === 0 ? 0 : 1)} ${units[idx]}`;
+};
+
+const formatExpireInfo = (expireSec: number): { label: string; isExpired: boolean; isSoon: boolean } => {
+  const expireMs = expireSec * 1000;
+  const diffDays = Math.ceil((expireMs - Date.now()) / (1000 * 60 * 60 * 24));
+  const dateStr = new Date(expireMs).toLocaleDateString();
+  if (diffDays <= 0) {
+    return { label: `Истекла (${dateStr})`, isExpired: true, isSoon: false };
+  }
+  return {
+    label: `До ${dateStr} (${diffDays} дн.)`,
+    isExpired: false,
+    isSoon: diffDays <= 7,
+  };
+};
+
 export const ProfilesView: React.FC<ProfilesViewProps> = ({
   profiles,
+  subscriptions = [],
   activeProfileId,
   onSelect,
   onImportUri,
@@ -28,6 +73,10 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
   const [showImportModal, setShowImportModal] = useState(false);
   const [uriInput, setUriInput] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
+  const [isImporting, setIsImporting] = useState(false);
+  const [refreshingSubId, setRefreshingSubId] = useState<string | null>(null);
+  const [subError, setSubError] = useState<string | null>(null);
+  const [collapsedSubs, setCollapsedSubs] = useState<Record<string, boolean>>({});
 
   // OpenVPN file input & credentials modal
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -102,12 +151,45 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
   const handleImport = async () => {
     try {
       setImportError(null);
+      setIsImporting(true);
       await onImportUri(uriInput.trim());
       setUriInput("");
       setShowImportModal(false);
     } catch (e: any) {
       setImportError(e?.message || String(e));
+    } finally {
+      setIsImporting(false);
     }
+  };
+
+  const handleRefreshSubscription = async (subId: string) => {
+    try {
+      setSubError(null);
+      setRefreshingSubId(subId);
+      await api.refreshSubscription(subId);
+      if (onReload) await onReload();
+    } catch (e: any) {
+      setSubError(e?.message || String(e));
+    } finally {
+      setRefreshingSubId(null);
+    }
+  };
+
+  const handleDeleteSubscription = async (sub: Subscription) => {
+    if (!confirm(`Удалить подписку "${sub.name}" и все её серверы?`)) {
+      return;
+    }
+    try {
+      setSubError(null);
+      await api.deleteSubscription(sub.id);
+      if (onReload) await onReload();
+    } catch (e: any) {
+      setSubError(e?.message || String(e));
+    }
+  };
+
+  const toggleSubCollapse = (subId: string) => {
+    setCollapsedSubs((prev) => ({ ...prev, [subId]: !prev[subId] }));
   };
 
   const handleImportOvpnClick = async () => {
@@ -449,6 +531,155 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
     }
   };
 
+  const renderProfileCard = (p: Profile) => {
+    const isActive = p.id === activeProfileId;
+    const isVless = p.protocol.type === "Vless";
+    const isOpenvpn = p.protocol.type === "Openvpn";
+    const isSsh = p.protocol.type === "Ssh";
+    const isReality = isVless && (p.protocol as VlessConfig).reality;
+    const ovpnProto = isOpenvpn
+      ? (p.protocol as OpenvpnConfig).proto?.toUpperCase()
+      : "";
+    const ovpnCipher = isOpenvpn ? (p.protocol as OpenvpnConfig).cipher : null;
+    const sshCfg = isSsh ? (p.protocol as SshConfig) : null;
+    const sshMissingCreds =
+      sshCfg !== null &&
+      !sshCfg.password &&
+      !sshCfg.has_password &&
+      !sshCfg.private_key?.trim() &&
+      !sshCfg.has_private_key &&
+      !sshCfg.private_key_path?.trim();
+
+    return (
+      <div
+        key={p.id}
+        onClick={() => onSelect(p.id)}
+        className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
+          isActive
+            ? "bg-orange-950/20 border-orange-500/50 shadow-md shadow-orange-950/30"
+            : "bg-slate-900/60 border-slate-800 hover:border-slate-700"
+        }`}
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div
+            className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+              isActive
+                ? "border-orange-500 bg-orange-500 text-white"
+                : "border-slate-600"
+            }`}
+          >
+            {isActive && <Check className="w-3 h-3 stroke-[3]" />}
+          </div>
+
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <p className="text-xs font-semibold text-slate-200 truncate">
+                {p.name}
+              </p>
+              {isOpenvpn ? (
+                <span className="px-1.5 py-0.2 text-[9px] font-mono rounded bg-amber-950 text-amber-400 border border-amber-800/50">
+                  OPENVPN {ovpnProto}
+                </span>
+              ) : isSsh ? (
+                <span className="px-1.5 py-0.2 text-[9px] font-mono rounded bg-sky-950 text-sky-400 border border-sky-800/50">
+                  SSH
+                </span>
+              ) : (
+                <span className="px-1.5 py-0.2 text-[9px] font-mono rounded bg-slate-800 text-slate-400 border border-slate-700">
+                  {p.protocol.type.toUpperCase()}
+                </span>
+              )}
+              {isReality && (
+                <span className="px-1.5 py-0.2 text-[9px] font-mono rounded bg-emerald-950 text-emerald-400 border border-emerald-800/50">
+                  REALITY
+                </span>
+              )}
+              {isVless && (p.protocol as VlessConfig).flow && (
+                <span className="px-1.5 py-0.2 text-[9px] font-mono rounded bg-orange-950/60 text-orange-400 border border-orange-800/40">
+                  {(p.protocol as VlessConfig).flow}
+                </span>
+              )}
+              {ovpnCipher && (
+                <span className="px-1.5 py-0.2 text-[9px] font-mono rounded bg-slate-800/80 text-slate-400 border border-slate-700/60">
+                  {ovpnCipher}
+                </span>
+              )}
+              {p.mtu && (
+                <span className="px-1.5 py-0.2 text-[9px] font-mono rounded bg-slate-800/80 text-orange-400 border border-slate-700/60">
+                  MTU {p.mtu}
+                </span>
+              )}
+              {p.only_network_resources && (
+                <span className="px-1.5 py-0.2 text-[9px] font-semibold rounded bg-emerald-950 text-emerald-300 border border-emerald-800/60">
+                  ТОЛЬКО РЕСУРСЫ СЕТИ
+                </span>
+              )}
+              {isOpenvpn && !(p.protocol as OpenvpnConfig).ca_cert && !(p.protocol as OpenvpnConfig).tls_auth && !(p.protocol as OpenvpnConfig).tls_crypt && (
+                <span className="px-1.5 py-0.2 text-[9px] font-semibold rounded bg-rose-950 text-rose-300 border border-rose-800/60" title="Требуется CA сертификат. Переимпортируйте профиль через кнопку Import .ovpn">
+                  НЕТ CA СЕРТИФИКАТА
+                </span>
+              )}
+              {sshMissingCreds && (
+                <span className="px-1.5 py-0.2 text-[9px] font-semibold rounded bg-rose-950 text-rose-300 border border-rose-800/60" title="Укажите пароль или приватный ключ в настройках профиля">
+                  НЕТ ПАРОЛЯ / КЛЮЧА
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-400 truncate mt-0.5">
+              {isSsh && sshCfg ? `${sshCfg.user}@${p.server}:${p.port}` : `${p.server}:${p.port}`}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <label
+            onClick={(e) => e.stopPropagation()}
+            className="flex items-center gap-1.5 text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer select-none px-2 py-1 rounded-lg bg-slate-800/60 hover:bg-slate-800 border border-slate-700/50"
+            title="Использовать только для доступа к ресурсам из hosts и корпоративной сети (остальной интернет напрямую или через основной VPN)"
+          >
+            <input
+              type="checkbox"
+              checked={!!p.only_network_resources}
+              onChange={async (e) => {
+                await api.toggleProfileNetworkOnly(p.id, e.target.checked);
+                if (onReload) await onReload();
+              }}
+              className="rounded bg-slate-950 border-slate-700 text-emerald-500 focus:ring-0 cursor-pointer w-3.5 h-3.5"
+            />
+            <span>Только сеть</span>
+          </label>
+
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              handleStartEdit(p);
+            }}
+            className="p-1.5 text-slate-400 hover:text-orange-400 transition-colors rounded-lg hover:bg-slate-800"
+            title="Редактировать профиль"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onDelete(p.id);
+            }}
+            className="p-1.5 text-slate-500 hover:text-rose-400 transition-colors rounded-lg hover:bg-slate-800"
+            title="Удалить профиль"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const subscriptionIds = new Set(subscriptions.map((s) => s.id));
+  const standaloneProfiles = profiles.filter(
+    (p) => !p.subscription_id || !subscriptionIds.has(p.subscription_id)
+  );
+
   return (
     <div className="p-4 space-y-4">
       {/* Hidden file input for .ovpn */}
@@ -485,160 +716,168 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
         </button>
       </div>
 
-      {/* Profiles List */}
-      <div className="space-y-2">
-        {profiles.length === 0 ? (
-          <div className="p-8 text-center text-slate-500 border border-dashed border-slate-800 rounded-2xl">
-            <Server className="w-8 h-8 mx-auto mb-2 opacity-50" />
-            <p className="text-xs font-medium">No VPN profiles configured</p>
-            <p className="text-[11px] text-slate-600 mt-1">
-              Import an .ovpn file or VLESS / Shadowsocks / SSH link to get started
-            </p>
-          </div>
-        ) : (
-          profiles.map((p) => {
-            const isActive = p.id === activeProfileId;
-            const isVless = p.protocol.type === "Vless";
-            const isOpenvpn = p.protocol.type === "Openvpn";
-            const isSsh = p.protocol.type === "Ssh";
-            const isReality = isVless && (p.protocol as VlessConfig).reality;
-            const ovpnProto = isOpenvpn
-              ? (p.protocol as OpenvpnConfig).proto?.toUpperCase()
-              : "";
-            const ovpnCipher = isOpenvpn ? (p.protocol as OpenvpnConfig).cipher : null;
-            const sshCfg = isSsh ? (p.protocol as SshConfig) : null;
-            const sshMissingCreds =
-              sshCfg !== null &&
-              !sshCfg.password &&
-              !sshCfg.has_password &&
-              !sshCfg.private_key?.trim() &&
-              !sshCfg.has_private_key &&
-              !sshCfg.private_key_path?.trim();
+      {/* Subscription Error */}
+      {subError && (
+        <div className="text-xs text-rose-400 bg-rose-950/40 p-2.5 rounded-xl border border-rose-800/50 flex items-center justify-between gap-2">
+          <span>{subError}</span>
+          <button onClick={() => setSubError(null)} className="text-rose-300 hover:text-white">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
-            return (
+      {/* Subscriptions & Profiles List */}
+      <div className="space-y-3">
+        {subscriptions.map((sub) => {
+          const subProfiles = profiles.filter((p) => p.subscription_id === sub.id);
+          const isCollapsed = !!collapsedSubs[sub.id];
+          const isRefreshing = refreshingSubId === sub.id;
+          const usedBytes = sub.userinfo
+            ? (sub.userinfo.upload || 0) + (sub.userinfo.download || 0)
+            : 0;
+          const totalBytes = sub.userinfo?.total ?? null;
+          const usedPercent =
+            totalBytes && totalBytes > 0
+              ? Math.min(100, Math.round((usedBytes / totalBytes) * 100))
+              : null;
+          const expireInfo = sub.userinfo?.expire
+            ? formatExpireInfo(sub.userinfo.expire)
+            : null;
+
+          return (
+            <div
+              key={sub.id}
+              className="rounded-2xl border border-slate-800 bg-slate-900/40 overflow-hidden"
+            >
               <div
-                key={p.id}
-                onClick={() => onSelect(p.id)}
-                className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
-                  isActive
-                    ? "bg-orange-950/20 border-orange-500/50 shadow-md shadow-orange-950/30"
-                    : "bg-slate-900/60 border-slate-800 hover:border-slate-700"
-                }`}
+                onClick={() => toggleSubCollapse(sub.id)}
+                className="p-3.5 flex items-start justify-between gap-3 cursor-pointer hover:bg-slate-900/70 transition-colors"
               >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div
-                    className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
-                      isActive
-                        ? "border-orange-500 bg-orange-500 text-white"
-                        : "border-slate-600"
-                    }`}
-                  >
-                    {isActive && <Check className="w-3 h-3 stroke-[3]" />}
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  <div className="mt-0.5 text-slate-400 shrink-0">
+                    {isCollapsed ? (
+                      <ChevronRight className="w-4 h-4" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4" />
+                    )}
                   </div>
 
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <p className="text-xs font-semibold text-slate-200 truncate">
-                        {p.name}
-                      </p>
-                      {isOpenvpn ? (
-                        <span className="px-1.5 py-0.2 text-[9px] font-mono rounded bg-amber-950 text-amber-400 border border-amber-800/50">
-                          OPENVPN {ovpnProto}
-                        </span>
-                      ) : isSsh ? (
-                        <span className="px-1.5 py-0.2 text-[9px] font-mono rounded bg-sky-950 text-sky-400 border border-sky-800/50">
-                          SSH
-                        </span>
-                      ) : (
-                        <span className="px-1.5 py-0.2 text-[9px] font-mono rounded bg-slate-800 text-slate-400 border border-slate-700">
-                          {p.protocol.type.toUpperCase()}
-                        </span>
-                      )}
-                      {isReality && (
-                        <span className="px-1.5 py-0.2 text-[9px] font-mono rounded bg-emerald-950 text-emerald-400 border border-emerald-800/50">
-                          REALITY
-                        </span>
-                      )}
-                      {isVless && (p.protocol as VlessConfig).flow && (
-                        <span className="px-1.5 py-0.2 text-[9px] font-mono rounded bg-orange-950/60 text-orange-400 border border-orange-800/40">
-                          {(p.protocol as VlessConfig).flow}
-                        </span>
-                      )}
-                      {ovpnCipher && (
-                        <span className="px-1.5 py-0.2 text-[9px] font-mono rounded bg-slate-800/80 text-slate-400 border border-slate-700/60">
-                          {ovpnCipher}
-                        </span>
-                      )}
-                      {p.mtu && (
-                        <span className="px-1.5 py-0.2 text-[9px] font-mono rounded bg-slate-800/80 text-orange-400 border border-slate-700/60">
-                          MTU {p.mtu}
-                        </span>
-                      )}
-                      {p.only_network_resources && (
-                        <span className="px-1.5 py-0.2 text-[9px] font-semibold rounded bg-emerald-950 text-emerald-300 border border-emerald-800/60">
-                          ТОЛЬКО РЕСУРСЫ СЕТИ
-                        </span>
-                      )}
-                      {isOpenvpn && !(p.protocol as OpenvpnConfig).ca_cert && !(p.protocol as OpenvpnConfig).tls_auth && !(p.protocol as OpenvpnConfig).tls_crypt && (
-                        <span className="px-1.5 py-0.2 text-[9px] font-semibold rounded bg-rose-950 text-rose-300 border border-rose-800/60" title="Требуется CA сертификат. Переимпортируйте профиль через кнопку Import .ovpn">
-                          НЕТ CA СЕРТИФИКАТА
-                        </span>
-                      )}
-                      {sshMissingCreds && (
-                        <span className="px-1.5 py-0.2 text-[9px] font-semibold rounded bg-rose-950 text-rose-300 border border-rose-800/60" title="Укажите пароль или приватный ключ в настройках профиля">
-                          НЕТ ПАРОЛЯ / КЛЮЧА
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <Globe className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+                      <span className="text-xs font-bold text-slate-100 truncate">
+                        {sub.name}
+                      </span>
+                      <span className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-slate-800 text-slate-300 border border-slate-700">
+                        {subProfiles.length} серв.
+                      </span>
+                      {expireInfo && (
+                        <span
+                          className={`px-1.5 py-0.5 text-[10px] rounded border ${
+                            expireInfo.isExpired
+                              ? "bg-rose-950/60 text-rose-400 border-rose-800/50"
+                              : expireInfo.isSoon
+                              ? "bg-amber-950/60 text-amber-400 border-amber-800/50"
+                              : "bg-emerald-950/50 text-emerald-400 border-emerald-800/40"
+                          }`}
+                        >
+                          {expireInfo.label}
                         </span>
                       )}
                     </div>
-                    <p className="text-[11px] text-slate-400 truncate mt-0.5">
-                      {isSsh && sshCfg ? `${sshCfg.user}@${p.server}:${p.port}` : `${p.server}:${p.port}`}
-                    </p>
+
+                    {sub.userinfo && (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px] text-slate-400">
+                          <span>
+                            Трафик:{" "}
+                            <span className="text-slate-200 font-mono">
+                              {formatBytes(usedBytes)}
+                            </span>
+                            {totalBytes ? (
+                              <>
+                                {" / "}
+                                <span className="font-mono">{formatBytes(totalBytes)}</span>
+                              </>
+                            ) : (
+                              " / ∞"
+                            )}
+                          </span>
+                          {sub.last_updated && (
+                            <span className="text-[10px] text-slate-500">
+                              Обновлено: {new Date(sub.last_updated).toLocaleString()}
+                            </span>
+                          )}
+                        </div>
+                        {usedPercent !== null && (
+                          <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all ${
+                                usedPercent >= 90
+                                  ? "bg-rose-500"
+                                  : usedPercent >= 75
+                                  ? "bg-amber-500"
+                                  : "bg-orange-500"
+                              }`}
+                              style={{ width: `${usedPercent}%` }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {sub.announce && (
+                      <p className="text-[11px] text-slate-400 bg-slate-950/60 border border-slate-800/80 rounded-lg px-2.5 py-1.5 whitespace-pre-line">
+                        {sub.announce}
+                      </p>
+                    )}
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  <label
-                    onClick={(e) => e.stopPropagation()}
-                    className="flex items-center gap-1.5 text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer select-none px-2 py-1 rounded-lg bg-slate-800/60 hover:bg-slate-800 border border-slate-700/50"
-                    title="Использовать только для доступа к ресурсам из hosts и корпоративной сети (остальной интернет напрямую или через основной VPN)"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={!!p.only_network_resources}
-                      onChange={async (e) => {
-                        await api.toggleProfileNetworkOnly(p.id, e.target.checked);
-                        if (onReload) await onReload();
-                      }}
-                      className="rounded bg-slate-950 border-slate-700 text-emerald-500 focus:ring-0 cursor-pointer w-3.5 h-3.5"
-                    />
-                    <span>Только сеть</span>
-                  </label>
-
+                <div className="flex items-center gap-1 shrink-0">
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
-                      handleStartEdit(p);
+                      handleRefreshSubscription(sub.id);
                     }}
-                    className="p-1.5 text-slate-400 hover:text-orange-400 transition-colors rounded-lg hover:bg-slate-800"
-                    title="Редактировать профиль"
+                    disabled={isRefreshing}
+                    className="p-1.5 text-slate-400 hover:text-orange-400 disabled:opacity-50 transition-colors rounded-lg hover:bg-slate-800"
+                    title="Обновить подписку"
                   >
-                    <Pencil className="w-3.5 h-3.5" />
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
                   </button>
-
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
-                      onDelete(p.id);
+                      handleDeleteSubscription(sub);
                     }}
                     className="p-1.5 text-slate-500 hover:text-rose-400 transition-colors rounded-lg hover:bg-slate-800"
-                    title="Удалить профиль"
+                    title="Удалить подписку"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
-            );
-          })
+
+              {!isCollapsed && subProfiles.length > 0 && (
+                <div className="px-3 pb-3 pt-1 space-y-2 border-t border-slate-800/60">
+                  {subProfiles.map(renderProfileCard)}
+                </div>
+              )}
+            </div>
+          );
+        })}
+
+        {profiles.length === 0 && subscriptions.length === 0 ? (
+          <div className="p-8 text-center text-slate-500 border border-dashed border-slate-800 rounded-2xl">
+            <Server className="w-8 h-8 mx-auto mb-2 opacity-50" />
+            <p className="text-xs font-medium">No VPN profiles configured</p>
+            <p className="text-[11px] text-slate-600 mt-1">
+              Import an .ovpn file, subscription URL (https://...), or VLESS / Shadowsocks / SSH link to get started
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2">{standaloneProfiles.map(renderProfileCard)}</div>
         )}
       </div>
 
@@ -727,12 +966,12 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
           <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl">
             <h3 className="text-sm font-bold text-white flex items-center gap-2">
               <Clipboard className="w-4 h-4 text-orange-400" />
-              Import VLESS / Shadowsocks / SSH URI
+              Import URI or Subscription URL
             </h3>
 
             <div className="space-y-1.5">
               <div className="flex justify-between items-center text-xs text-slate-400">
-                <span>Enter or paste URI link:</span>
+                <span>Enter or paste URI / subscription link:</span>
                 <button
                   onClick={handlePasteClipboard}
                   className="text-orange-400 hover:underline"
@@ -744,7 +983,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                 rows={4}
                 value={uriInput}
                 onChange={(e) => setUriInput(e.target.value)}
-                placeholder="vless://... or ss://... or ssh://root@185.227.174.2"
+                placeholder="https://... (subscription) or vless://... / ss://... / ssh://..."
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-slate-200 font-mono focus:outline-none focus:border-orange-500"
               />
             </div>
@@ -758,16 +997,17 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
             <div className="flex justify-end gap-2 pt-2">
               <button
                 onClick={() => setShowImportModal(false)}
-                className="px-3 py-1.5 text-xs text-slate-400 hover:text-slate-200"
+                disabled={isImporting}
+                className="px-3 py-1.5 text-xs text-slate-400 hover:text-slate-200 disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 onClick={handleImport}
-                disabled={!uriInput.trim()}
+                disabled={!uriInput.trim() || isImporting}
                 className="px-4 py-1.5 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white text-xs font-semibold rounded-xl"
               >
-                Import
+                {isImporting ? "Importing..." : "Import"}
               </button>
             </div>
           </div>

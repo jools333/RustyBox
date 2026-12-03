@@ -3,6 +3,7 @@ use crate::core::CoreManager;
 use crate::logging::LogManager;
 use crate::profiles::ProfileManager;
 use crate::routing::RoutingManager;
+use crate::subscriptions::SubscriptionManager;
 use crate::tun::TunManager;
 use crate::vpn::ConnectionManager;
 use std::path::PathBuf;
@@ -11,6 +12,7 @@ use std::path::PathBuf;
 pub struct AppState {
     pub config: ConfigManager,
     pub profiles: ProfileManager,
+    pub subscriptions: SubscriptionManager,
     pub routing: RoutingManager,
     pub core: CoreManager,
     pub tun: TunManager,
@@ -32,6 +34,7 @@ impl AppState {
 
         let log = LogManager::default();
         let profiles = ProfileManager::new(current_cfg.profiles);
+        let subscriptions = SubscriptionManager::new(current_cfg.subscriptions);
         let routing = RoutingManager::new(current_cfg.rules, current_cfg.default_route_action);
         let core = CoreManager::new(log.clone());
         if let Some(ref path_str) = current_cfg.singbox_path {
@@ -50,6 +53,7 @@ impl AppState {
         Self {
             config,
             profiles,
+            subscriptions,
             routing,
             core,
             tun,

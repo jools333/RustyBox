@@ -117,6 +117,8 @@ pub struct Profile {
     pub only_network_resources: bool,
     #[serde(default)]
     pub mtu: Option<u32>,
+    #[serde(default)]
+    pub subscription_id: Option<String>,
 }
 
 impl Profile {
@@ -130,6 +132,7 @@ impl Profile {
             latency_ms: None,
             only_network_resources: false,
             mtu: None,
+            subscription_id: None,
         }
     }
 
@@ -148,6 +151,7 @@ impl Profile {
             latency_ms: None,
             only_network_resources: false,
             mtu: None,
+            subscription_id: None,
         }
     }
 
@@ -161,6 +165,7 @@ impl Profile {
             latency_ms: None,
             only_network_resources: false,
             mtu: None,
+            subscription_id: None,
         }
     }
 
@@ -174,6 +179,7 @@ impl Profile {
             latency_ms: None,
             only_network_resources: false,
             mtu: None,
+            subscription_id: None,
         }
     }
 
@@ -477,6 +483,7 @@ fn parse_vless_uri(raw_uri: &str) -> Result<Profile, ProfileError> {
         latency_ms: None,
         only_network_resources: false,
         mtu,
+        subscription_id: None,
     })
 }
 
@@ -613,6 +620,7 @@ fn parse_shadowsocks_uri(raw_uri: &str) -> Result<Profile, ProfileError> {
             latency_ms: None,
             only_network_resources: false,
             mtu,
+            subscription_id: None,
         });
     }
 
@@ -664,6 +672,7 @@ fn parse_shadowsocks_uri(raw_uri: &str) -> Result<Profile, ProfileError> {
         latency_ms: None,
         only_network_resources: false,
         mtu,
+        subscription_id: None,
     })
 }
 
@@ -756,6 +765,7 @@ fn parse_ssh_uri(raw_uri: &str) -> Result<Profile, ProfileError> {
         latency_ms: None,
         only_network_resources: false,
         mtu,
+        subscription_id: None,
     })
 }
 
@@ -1113,6 +1123,7 @@ pub fn parse_ovpn(
         latency_ms: None,
         only_network_resources: false,
         mtu: ovpn_mtu,
+        subscription_id: None,
     })
 }
 
@@ -1325,6 +1336,34 @@ impl ProfileManager {
         if let Ok(mut list) = self.profiles.write() {
             *list = profiles;
         }
+    }
+
+    /// Replaces all profiles belonging to `sub_id` with `new_profiles`, preserving order
+    /// (inserting the new profiles where the first old profile was, or at the end).
+    pub fn replace_subscription_profiles(&self, sub_id: &str, new_profiles: Vec<Profile>) {
+        if let Ok(mut list) = self.profiles.write() {
+            let first_idx = list
+                .iter()
+                .position(|p| p.subscription_id.as_deref() == Some(sub_id));
+            list.retain(|p| p.subscription_id.as_deref() != Some(sub_id));
+            let insert_at = first_idx.unwrap_or(list.len()).min(list.len());
+            list.splice(insert_at..insert_at, new_profiles);
+        }
+    }
+
+    pub fn remove_by_subscription(&self, sub_id: &str) -> Vec<String> {
+        let mut removed_ids = Vec::new();
+        if let Ok(mut list) = self.profiles.write() {
+            list.retain(|p| {
+                if p.subscription_id.as_deref() == Some(sub_id) {
+                    removed_ids.push(p.id.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        removed_ids
     }
 }
 
