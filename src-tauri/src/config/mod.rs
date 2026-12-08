@@ -65,6 +65,8 @@ pub struct AppConfig {
     pub auto_start: bool,
     #[serde(default)]
     pub auto_connect: bool,
+    #[serde(default)]
+    pub disable_ipv6: bool,
 }
 
 impl Default for AppConfig {
@@ -96,6 +98,7 @@ impl Default for AppConfig {
             auto_check_updates: true,
             auto_start: false,
             auto_connect: false,
+            disable_ipv6: false,
         }
     }
 }
@@ -258,6 +261,7 @@ mod tests {
         cfg.remote_dns = "8.8.8.8".to_string();
         cfg.auto_start = true;
         cfg.tun_mtu = 1420;
+        cfg.disable_ipv6 = true;
         mgr.save_config(cfg.clone()).unwrap();
 
         let mgr2 = ConfigManager::new(path);
@@ -267,6 +271,7 @@ mod tests {
         assert_eq!(loaded.remote_dns, "8.8.8.8");
         assert!(loaded.auto_start);
         assert_eq!(loaded.tun_mtu, 1420);
+        assert!(loaded.disable_ipv6);
     }
 
     #[test]

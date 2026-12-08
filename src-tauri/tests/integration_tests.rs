@@ -201,6 +201,7 @@ fn test_scenario_07_singbox_config_generation() {
         "rustybox-tun",
         1500,
         "info",
+        false,
     );
 
     // Validate 1.14 structure:
@@ -444,6 +445,7 @@ verb 3
         "rustybox-tun",
         1500,
         "info",
+        false,
     );
 
     assert_eq!(cfg["inbounds"][0]["mtu"], 1500);
@@ -515,6 +517,7 @@ async fn test_scenario_15_dual_vpn_split_tunnel_routing() {
         "rustybox-tun",
         1500,
         "info",
+        false,
     );
 
     assert_eq!(cfg["inbounds"][0]["mtu"], 1500);

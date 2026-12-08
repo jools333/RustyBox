@@ -36,6 +36,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   );
   const [autoStart, setAutoStart] = useState(config.auto_start || false);
   const [autoConnect, setAutoConnect] = useState(config.auto_connect ?? false);
+  const [disableIpv6, setDisableIpv6] = useState(config.disable_ipv6 ?? false);
   const [tunName, setTunName] = useState(config.tun_interface_name);
   const [tunMtu, setTunMtu] = useState<number>(config.tun_mtu ?? 1500);
   const [remoteDns, setRemoteDns] = useState(config.remote_dns);
@@ -159,6 +160,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       auto_check_updates: autoCheckUpdates,
       auto_start: autoStart,
       auto_connect: autoConnect,
+      disable_ipv6: disableIpv6,
       tun_interface_name: tunName,
       tun_mtu: Number(tunMtu) > 0 ? Number(tunMtu) : 1500,
       remote_dns: remoteDns,
@@ -442,6 +444,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             type="checkbox"
             checked={autoStart}
             onChange={(e) => setAutoStart(e.target.checked)}
+            className="w-4 h-4 rounded border-slate-700 bg-slate-950 text-orange-600 focus:ring-0 cursor-pointer"
+          />
+        </div>
+
+        {/* Disable IPv6 toggle */}
+        <div className="p-3 bg-slate-900 border border-slate-800 rounded-xl flex items-center justify-between">
+          <div>
+            <label className="font-medium text-slate-200 block">
+              Disable IPv6
+            </label>
+            <p className="text-[10px] text-slate-400 mt-0.5">
+              Use IPv4-only TUN addressing and DNS resolution (requires reconnect)
+            </p>
+          </div>
+          <input
+            type="checkbox"
+            checked={disableIpv6}
+            onChange={(e) => setDisableIpv6(e.target.checked)}
             className="w-4 h-4 rounded border-slate-700 bg-slate-950 text-orange-600 focus:ring-0 cursor-pointer"
           />
         </div>

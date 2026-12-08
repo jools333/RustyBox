@@ -254,6 +254,7 @@ impl ConnectionManager {
             &cfg.tun_interface_name,
             cfg.tun_mtu,
             &cfg.log_level,
+            cfg.disable_ipv6,
         );
 
         match self.core_manager.start_core(singbox_config).await {

@@ -1,4 +1,4 @@
-export const APP_VERSION = "0.1.36";
+export const APP_VERSION = "0.1.37";
 
 export type ConnectionState = "disconnected" | "starting" | "connected" | "stopping" | "error";
 
@@ -157,4 +157,5 @@ export interface AppConfig {
   auto_check_updates?: boolean;
   auto_start?: boolean;
   auto_connect?: boolean;
+  disable_ipv6?: boolean;
 }

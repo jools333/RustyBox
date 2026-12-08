@@ -846,6 +846,7 @@ impl CoreManager {
         tun_interface_name: &str,
         tun_mtu: u32,
         log_level: &str,
+        disable_ipv6: bool,
     ) -> serde_json::Value {
         let mut endpoints = Vec::new();
         let mut outbounds = Vec::new();
@@ -1005,10 +1006,12 @@ impl CoreManager {
             effective_mtu,
             &route_exclude_address,
         );
-        if matches!(profile.protocol, ProtocolConfig::Ssh(_)) {
+        let is_ssh = matches!(profile.protocol, ProtocolConfig::Ssh(_));
+        if is_ssh {
             tun_inbound["strict_route"] = json!(false);
-            // Many SSH servers lack IPv6 connectivity; advertising an IPv6 TUN address
-            // causes browsers to attempt IPv6 connections that sshd immediately rejects.
+        }
+        if disable_ipv6 || is_ssh {
+            // Omit IPv6 TUN address when IPv6 is disabled (or for SSH servers lacking IPv6).
             tun_inbound["address"] = json!(["172.19.0.1/30"]);
         }
 
@@ -1080,7 +1083,7 @@ impl CoreManager {
             }
         });
 
-        if matches!(profile.protocol, ProtocolConfig::Ssh(_)) {
+        if disable_ipv6 || is_ssh {
             final_config["dns"]["strategy"] = json!("ipv4_only");
         }
 
@@ -1631,6 +1634,7 @@ mod tests {
             "rustybox-tun",
             1500,
             "info",
+            false,
         );
 
         assert_eq!(config["dns"]["servers"][0]["tag"], "dns-remote");
@@ -1686,6 +1690,7 @@ mod tests {
             "rustybox-tun",
             1500,
             "info",
+            false,
         );
 
         assert_eq!(config["inbounds"][0]["mtu"], 1500);
@@ -1847,6 +1852,7 @@ mod tests {
             "rustybox-tun",
             1500,
             "info",
+            false,
         );
 
         assert_eq!(cfg["inbounds"][0]["mtu"], 1500);
@@ -1938,6 +1944,7 @@ mod tests {
             "rustybox-tun",
             1500,
             "info",
+            false,
         );
 
         assert_eq!(cfg["inbounds"][0]["mtu"], 1500);
@@ -2002,6 +2009,7 @@ mod tests {
             "rustybox-tun",
             9000,
             "info",
+            false,
         );
 
         // Primary outbound must be ssh
@@ -2064,6 +2072,7 @@ mod tests {
             "rustybox-tun",
             1500,
             "error",
+            false,
         );
         assert_eq!(err_cfg["log"]["level"], "info");
 
@@ -2078,7 +2087,68 @@ mod tests {
             "rustybox-tun",
             1500,
             "debug",
+            false,
         );
         assert_eq!(debug_cfg["log"]["level"], "debug");
+    }
+
+    #[test]
+    fn test_generate_config_disable_ipv6() {
+        let core_mgr = CoreManager::new(LogManager::default());
+        let profile = Profile::new_vless(
+            "Test".to_string(),
+            "example.com".to_string(),
+            443,
+            crate::profiles::VlessConfig {
+                uuid: "b831381d-6324-4d53-ad4f-8cda98b3f811".to_string(),
+                flow: None,
+                network: Some("tcp".to_string()),
+                tls: true,
+                sni: Some("example.com".to_string()),
+                fingerprint: Some("chrome".to_string()),
+                reality: false,
+                public_key: None,
+                short_id: None,
+            },
+        );
+
+        let ipv6_enabled = core_mgr.generate_singbox_config(
+            &profile,
+            None,
+            RoutingMode::DomainRules,
+            RuleAction::Vpn,
+            &[],
+            "1.1.1.1",
+            "77.88.8.8",
+            "rustybox-tun",
+            1500,
+            "info",
+            false,
+        );
+        assert_eq!(
+            ipv6_enabled["inbounds"][0]["address"],
+            json!(["172.19.0.1/30", "fdfe:dcba:9876::1/126"])
+        );
+        assert!(ipv6_enabled["dns"]["strategy"].is_null());
+
+        let ipv6_disabled = core_mgr.generate_singbox_config(
+            &profile,
+            None,
+            RoutingMode::DomainRules,
+            RuleAction::Vpn,
+            &[],
+            "1.1.1.1",
+            "77.88.8.8",
+            "rustybox-tun",
+            1500,
+            "info",
+            true,
+        );
+        assert_eq!(
+            ipv6_disabled["inbounds"][0]["address"],
+            json!(["172.19.0.1/30"])
+        );
+        assert_eq!(ipv6_disabled["inbounds"][0]["strict_route"], true);
+        assert_eq!(ipv6_disabled["dns"]["strategy"], "ipv4_only");
     }
 }

@@ -299,6 +299,7 @@ export const api = {
         auto_check_updates: true,
         auto_start: true,
         auto_connect: false,
+        disable_ipv6: false,
       };
     }
     return invoke<AppConfig>("get_config");
@@ -434,6 +435,7 @@ export const api = {
         tun_interface_name: "rustybox-tun",
         tun_mtu: 1500,
         log_level: "info",
+        disable_ipv6: false,
       };
     }
     return invoke<AppConfig>("set_work_profile", { profileId, enabled });
