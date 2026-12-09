@@ -3,7 +3,7 @@
 Downloads the official sing-box binary and wintun driver for Windows.
 #>
 param(
-    [string]$Version = "1.14.3",
+    [string]$Version = "1.14.8",
     [string]$TargetDir = "bin"
 )
 

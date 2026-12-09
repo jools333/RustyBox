@@ -97,7 +97,7 @@ jobs:
         if: matrix.os == 'ubuntu-22.04' || matrix.os == 'macos-latest'
         run: |
           chmod +x ./scripts/download-singbox.sh
-          ./scripts/download-singbox.sh 1.14.3 bin ${{ matrix.singbox_arch || '' }}
+          ./scripts/download-singbox.sh 1.14.8 bin ${{ matrix.singbox_arch || '' }}
 
       - name: Install frontend dependencies
         shell: bash
@@ -173,7 +173,7 @@ jobs:
           export PATH="$(go env GOPATH)/bin:$PATH"
           go install github.com/sagernet/gomobile/cmd/gomobile@v0.1.4
           gomobile init
-          git clone --depth 1 --branch v1.14.3 https://github.com/SagerNet/sing-box.git /tmp/sing-box
+          git clone --depth 1 --branch v1.14.8 https://github.com/SagerNet/sing-box.git /tmp/sing-box
           cd /tmp/sing-box
           go run ./cmd/internal/build_libbox -target android -platform android/arm64
           cp libbox.aar "$GITHUB_WORKSPACE/src-tauri/plugins/rustybox-vpn/android/libs/libbox.aar"

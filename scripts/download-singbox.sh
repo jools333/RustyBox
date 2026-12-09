@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-1.14.3}"
+VERSION="${1:-1.14.8}"
 TARGET_DIR="${2:-bin}"
 ARCH_INPUT="${3:-$(uname -m)}"
 

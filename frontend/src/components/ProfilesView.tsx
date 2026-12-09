@@ -441,6 +441,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
         return;
       }
 
+      const prevVless = editingProfile.protocol as VlessConfig;
       const vlessCfg: VlessConfig = {
         uuid: trimmedUuid,
         flow: editFlow.trim() || undefined,
@@ -451,6 +452,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
         reality: editReality,
         public_key: editReality ? (editPublicKey.trim() || undefined) : undefined,
         short_id: editReality ? (editShortId.trim() || undefined) : undefined,
+        tls_fragment: prevVless.tls_fragment,
       };
 
       updatedProtocol = { type: "Vless", ...vlessCfg };

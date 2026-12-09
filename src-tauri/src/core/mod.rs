@@ -599,6 +599,9 @@ impl CoreManager {
                             "fingerprint": fp
                         });
                     }
+                    if cfg.tls_fragment {
+                        tls_json["fragment"] = json!(true);
+                    }
                     if cfg.reality {
                         let mut reality_json = json!({
                             "enabled": true
@@ -1612,6 +1615,7 @@ mod tests {
             reality: true,
             public_key: Some("enlGdIoYJfgX5TRxi5iQnDDFG-6TVwrPLtj00OdXvlM".to_string()),
             short_id: Some("1234".to_string()),
+            tls_fragment: false,
         };
         let profile = Profile::new_vless(
             "Test Reality".to_string(),
@@ -1899,6 +1903,7 @@ mod tests {
             reality: false,
             public_key: None,
             short_id: None,
+            tls_fragment: false,
         };
         let main_profile = Profile::new_vless(
             "Main VLESS".to_string(),
@@ -2058,6 +2063,7 @@ mod tests {
                 reality: false,
                 public_key: None,
                 short_id: None,
+                tls_fragment: false,
             },
         );
 
@@ -2109,6 +2115,7 @@ mod tests {
                 reality: false,
                 public_key: None,
                 short_id: None,
+                tls_fragment: false,
             },
         );
 
@@ -2150,5 +2157,53 @@ mod tests {
         );
         assert_eq!(ipv6_disabled["inbounds"][0]["strict_route"], true);
         assert_eq!(ipv6_disabled["dns"]["strategy"], "ipv4_only");
+    }
+
+    #[test]
+    fn test_vless_tls_fragment_config_generation() {
+        let log_mgr = LogManager::default();
+        let core_mgr = CoreManager::new(log_mgr);
+        let profile = Profile::new_vless(
+            "Fragmented REALITY".to_string(),
+            "45.145.40.13".to_string(),
+            443,
+            VlessConfig {
+                uuid: "b831381d-6324-4d53-ad4f-8cda98b3f811".to_string(),
+                flow: Some("xtls-rprx-vision".to_string()),
+                network: Some("tcp".to_string()),
+                tls: true,
+                sni: Some("192.0.2.1".to_string()),
+                fingerprint: Some("firefox".to_string()),
+                reality: true,
+                public_key: Some("enlGdIoYJfgX5TRxi5iQnDDFG-6TVwrPLtj00OdXvlM".to_string()),
+                short_id: Some("1234".to_string()),
+                tls_fragment: true,
+            },
+        );
+
+        let cfg = core_mgr.generate_singbox_config(
+            &profile,
+            None,
+            RoutingMode::GlobalVpn,
+            RuleAction::Vpn,
+            &[],
+            "1.1.1.1",
+            "77.88.8.8",
+            "rustybox-tun",
+            1500,
+            "info",
+            false,
+        );
+
+        assert_eq!(cfg["outbounds"][0]["tls"]["fragment"], true);
+
+        if core_mgr.find_binary().is_some() {
+            let val_res = core_mgr.validate_config(&cfg);
+            assert!(
+                val_res.is_ok(),
+                "Fragmented VLESS sing-box validation failed: {:?}",
+                val_res.err()
+            );
+        }
     }
 }

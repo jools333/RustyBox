@@ -1,4 +1,4 @@
-export const APP_VERSION = "0.1.37";
+export const APP_VERSION = "0.1.38";
 
 export type ConnectionState = "disconnected" | "starting" | "connected" | "stopping" | "error";
 
@@ -12,6 +12,7 @@ export interface VlessConfig {
   reality: boolean;
   public_key?: string;
   short_id?: string;
+  tls_fragment?: boolean;
 }
 
 export interface ShadowsocksConfig {

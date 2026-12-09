@@ -1,7 +1,7 @@
 # RustyBox — современный десктопный VPN-клиент
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![sing-box](https://img.shields.io/badge/sing--box-v1.14.3-orange.svg)](https://github.com/SagerNet/sing-box)
+[![sing-box](https://img.shields.io/badge/sing--box-v1.14.8-orange.svg)](https://github.com/SagerNet/sing-box)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8.svg)](https://tauri.app/)
 [![Rust](https://img.shields.io/badge/Rust-1.78%2B-DEA584.svg)](https://www.rust-lang.org/)
 [![React](https://img.shields.io/badge/React-18-61DAFB.svg)](https://react.dev/)

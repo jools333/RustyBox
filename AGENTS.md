@@ -28,7 +28,7 @@ This document serves as the primary technical specification, operational referen
 ```
 z:\jvpn\
 ├── bin\                      # Core binaries and platform drivers
-│   ├── sing-box.exe          # Official sing-box v1.14.3 executable
+│   ├── sing-box.exe          # Official sing-box v1.14.8 executable
 │   └── wintun.dll            # Wintun TUN driver for Windows (v0.14+)
 ├── src-tauri\                # Rust / Tauri 2 backend crate
 │   ├── Cargo.toml            # Dependencies, profiles, and features

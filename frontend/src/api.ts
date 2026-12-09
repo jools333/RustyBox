@@ -313,7 +313,7 @@ export const api = {
   getLogs: async (): Promise<LogEntry[]> => {
     if (!isTauri()) {
       return [
-        { timestamp: "16:20:01", level: "info", message: "sing-box v1.14.3 core supervisor initialized" },
+        { timestamp: "16:20:01", level: "info", message: "sing-box v1.14.8 core supervisor initialized" },
         { timestamp: "16:20:01", level: "info", message: "created virtual TUN adapter: rustybox-tun [172.19.0.1/30]" },
         { timestamp: "16:20:02", level: "info", message: "configured system routing table and DNS hijacking (port 53)" },
         { timestamp: "16:20:02", level: "info", message: "outbound/vless[proxy]: TLS handshake succeeded via REALITY" },
@@ -335,7 +335,7 @@ export const api = {
 
   getCoreStatus: async (): Promise<CoreStatus> => {
     if (!isTauri()) {
-      return { is_running: true, pid: 14220, version: "1.14.3", binary_path: "sing-box" };
+      return { is_running: true, pid: 14220, version: "1.14.8", binary_path: "sing-box" };
     }
     return invoke<CoreStatus>("get_core_status");
   },

@@ -63,6 +63,8 @@ pub struct VlessConfig {
     pub reality: bool,
     pub public_key: Option<String>,
     pub short_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tls_fragment: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -430,6 +432,7 @@ fn parse_vless_uri(raw_uri: &str) -> Result<Profile, ProfileError> {
     let mut flow = None;
     let mut network = None;
     let mut mtu = None;
+    let mut tls_fragment = false;
 
     for (k, v) in url.query_pairs() {
         match k.as_ref() {
@@ -443,6 +446,22 @@ fn parse_vless_uri(raw_uri: &str) -> Result<Profile, ProfileError> {
             }
             "type" => network = Some(v.to_string()),
             "mtu" => mtu = v.parse::<u32>().ok(),
+            "fm" => {
+                if has_fragment_finalmask(&v) {
+                    tls_fragment = true;
+                }
+            }
+            "fragment" => {
+                let lowered = v.trim().to_ascii_lowercase();
+                if !lowered.is_empty()
+                    && lowered != "false"
+                    && lowered != "0"
+                    && lowered != "none"
+                    && lowered != "off"
+                {
+                    tls_fragment = true;
+                }
+            }
             _ => {}
         }
     }
@@ -472,6 +491,7 @@ fn parse_vless_uri(raw_uri: &str) -> Result<Profile, ProfileError> {
         reality: is_reality,
         public_key: pbk,
         short_id: sid,
+        tls_fragment,
     };
 
     Ok(Profile {
@@ -485,6 +505,26 @@ fn parse_vless_uri(raw_uri: &str) -> Result<Profile, ProfileError> {
         mtu,
         subscription_id: None,
     })
+}
+
+fn has_fragment_finalmask(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        if let Some(arr) = json.get("tcp").and_then(|v| v.as_array()) {
+            return arr.iter().any(|entry| {
+                entry
+                    .get("type")
+                    .and_then(|t| t.as_str())
+                    .map(|t| t.eq_ignore_ascii_case("fragment"))
+                    .unwrap_or(false)
+            });
+        }
+        return false;
+    }
+    trimmed.to_ascii_lowercase().contains("fragment")
 }
 
 fn decode_base64_flexible(input: &str) -> Result<Vec<u8>, ProfileError> {
@@ -1785,5 +1825,29 @@ verify-x509-name "my-vpn-server" name
             },
         );
         assert!(with_pwd.validate().is_ok());
+    }
+
+    #[test]
+    fn test_parse_vless_uri_with_finalmask_fragment() {
+        let uri = "vless://b831381d-6324-4d53-ad4f-8cda98b3f811@45.145.40.13:443?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision&fm=%7B%22tcp%22%3A%5B%7B%22type%22%3A%22fragment%22%2C%22settings%22%3A%7B%22packets%22%3A%22tlshello%22%2C%22lengths%22%3A%5B%2210-20%22%5D%7D%7D%5D%7D&sni=192.0.2.1&fp=firefox&pbk=testpbk123&sid=abcd#Germany";
+        let profile = parse_profile_uri(uri).expect("should parse VLESS URI with fm");
+        match profile.protocol {
+            ProtocolConfig::Vless(cfg) => {
+                assert!(cfg.tls_fragment);
+                assert_eq!(cfg.sni.as_deref(), Some("192.0.2.1"));
+                assert_eq!(cfg.fingerprint.as_deref(), Some("firefox"));
+            }
+            _ => panic!("Expected Vless protocol"),
+        }
+
+        let uri_no_fm = "vless://b831381d-6324-4d53-ad4f-8cda98b3f811@144.31.1.213:443?security=reality&type=tcp&flow=xtls-rprx-vision&sni=edge-pl.mirrorgrid.net&fp=firefox&pbk=testpbk123&sid=abcd#Poland";
+        let profile_no_fm =
+            parse_profile_uri(uri_no_fm).expect("should parse VLESS URI without fm");
+        match profile_no_fm.protocol {
+            ProtocolConfig::Vless(cfg) => {
+                assert!(!cfg.tls_fragment);
+            }
+            _ => panic!("Expected Vless protocol"),
+        }
     }
 }

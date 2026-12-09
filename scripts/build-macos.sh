@@ -16,7 +16,7 @@ fi
 # 1. Ensure sing-box is downloaded
 if [ ! -f "bin/sing-box" ]; then
     echo "sing-box binary not found. Downloading..."
-    ./scripts/download-singbox.sh 1.14.3 bin "$ARCH_ARG"
+    ./scripts/download-singbox.sh 1.14.8 bin "$ARCH_ARG"
 fi
 
 # 2. Build frontend
