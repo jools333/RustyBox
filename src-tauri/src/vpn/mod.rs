@@ -255,6 +255,7 @@ impl ConnectionManager {
             cfg.tun_mtu,
             &cfg.log_level,
             cfg.disable_ipv6,
+            &cfg.tun_exclude_cidrs,
         );
 
         match self.core_manager.start_core(singbox_config).await {

@@ -300,6 +300,7 @@ export const api = {
         auto_start: true,
         auto_connect: false,
         disable_ipv6: false,
+        tun_exclude_cidrs: ["100.64.0.0/10"],
       };
     }
     return invoke<AppConfig>("get_config");
@@ -436,6 +437,7 @@ export const api = {
         tun_mtu: 1500,
         log_level: "info",
         disable_ipv6: false,
+        tun_exclude_cidrs: ["100.64.0.0/10"],
       };
     }
     return invoke<AppConfig>("set_work_profile", { profileId, enabled });

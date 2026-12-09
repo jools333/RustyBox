@@ -810,6 +810,36 @@ impl CoreManager {
         result
     }
 
+    /// Validates and normalizes a user-configured IP or CIDR exclusion entry
+    /// into canonical `ip/prefix` form for sing-box `route_exclude_address`.
+    fn normalize_exclude_cidr(entry: &str) -> Option<String> {
+        use std::net::IpAddr;
+
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some((ip_part, prefix_part)) = trimmed.split_once('/') {
+            let ip: IpAddr = ip_part.trim().parse().ok()?;
+            let prefix: u8 = prefix_part.trim().parse().ok()?;
+            let max_prefix = match ip {
+                IpAddr::V4(_) => 32,
+                IpAddr::V6(_) => 128,
+            };
+            if prefix <= max_prefix {
+                Some(format!("{}/{}", ip, prefix))
+            } else {
+                None
+            }
+        } else {
+            let ip: IpAddr = trimmed.parse().ok()?;
+            match ip {
+                IpAddr::V4(v4) => Some(format!("{}/32", v4)),
+                IpAddr::V6(v6) => Some(format!("{}/128", v6)),
+            }
+        }
+    }
+
     fn add_server_bypass(
         server: &str,
         route_rules: &mut Vec<serde_json::Value>,
@@ -850,6 +880,7 @@ impl CoreManager {
         tun_mtu: u32,
         log_level: &str,
         disable_ipv6: bool,
+        tun_exclude_cidrs: &[String],
     ) -> serde_json::Value {
         let mut endpoints = Vec::new();
         let mut outbounds = Vec::new();
@@ -1001,6 +1032,23 @@ impl CoreManager {
                 if !route_exclude_address.contains(&cidr) {
                     route_exclude_address.push(cidr);
                 }
+            }
+        }
+
+        for entry in tun_exclude_cidrs {
+            let trimmed = entry.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(cidr) = Self::normalize_exclude_cidr(trimmed) {
+                if !route_exclude_address.contains(&cidr) {
+                    route_exclude_address.push(cidr);
+                }
+            } else {
+                self.log_manager.add_log(
+                    "warn",
+                    &format!("Ignoring invalid TUN exclude address '{}'", trimmed),
+                );
             }
         }
 
@@ -1639,6 +1687,7 @@ mod tests {
             1500,
             "info",
             false,
+            &[],
         );
 
         assert_eq!(config["dns"]["servers"][0]["tag"], "dns-remote");
@@ -1695,6 +1744,7 @@ mod tests {
             1500,
             "info",
             false,
+            &[],
         );
 
         assert_eq!(config["inbounds"][0]["mtu"], 1500);
@@ -1857,6 +1907,7 @@ mod tests {
             1500,
             "info",
             false,
+            &[],
         );
 
         assert_eq!(cfg["inbounds"][0]["mtu"], 1500);
@@ -1950,6 +2001,7 @@ mod tests {
             1500,
             "info",
             false,
+            &[],
         );
 
         assert_eq!(cfg["inbounds"][0]["mtu"], 1500);
@@ -2015,6 +2067,7 @@ mod tests {
             9000,
             "info",
             false,
+            &[],
         );
 
         // Primary outbound must be ssh
@@ -2079,6 +2132,7 @@ mod tests {
             1500,
             "error",
             false,
+            &[],
         );
         assert_eq!(err_cfg["log"]["level"], "info");
 
@@ -2094,6 +2148,7 @@ mod tests {
             1500,
             "debug",
             false,
+            &[],
         );
         assert_eq!(debug_cfg["log"]["level"], "debug");
     }
@@ -2131,6 +2186,7 @@ mod tests {
             1500,
             "info",
             false,
+            &[],
         );
         assert_eq!(
             ipv6_enabled["inbounds"][0]["address"],
@@ -2150,6 +2206,7 @@ mod tests {
             1500,
             "info",
             true,
+            &[],
         );
         assert_eq!(
             ipv6_disabled["inbounds"][0]["address"],
@@ -2193,6 +2250,7 @@ mod tests {
             1500,
             "info",
             false,
+            &[],
         );
 
         assert_eq!(cfg["outbounds"][0]["tls"]["fragment"], true);
@@ -2202,6 +2260,59 @@ mod tests {
             assert!(
                 val_res.is_ok(),
                 "Fragmented VLESS sing-box validation failed: {:?}",
+                val_res.err()
+            );
+        }
+    }
+
+    #[test]
+    fn test_tun_exclude_cidrs_added_and_validated() {
+        let log_mgr = LogManager::default();
+        let core_mgr = CoreManager::new(log_mgr.clone());
+        let profile = Profile::new_shadowsocks(
+            "Test SS".to_string(),
+            "9.9.9.9".to_string(),
+            8388,
+            ShadowsocksConfig {
+                method: "aes-256-gcm".to_string(),
+                password: "pass".to_string(),
+                has_password: false,
+            },
+        );
+
+        let excludes = vec![
+            "100.64.0.0/10".to_string(),
+            "100.96.34.32".to_string(),
+            "9.9.9.9/32".to_string(), // duplicate of server IP, should not be duplicated
+            "not-an-ip".to_string(),  // invalid, should be ignored with warning
+            "   ".to_string(),        // empty, should be ignored
+        ];
+
+        let cfg = core_mgr.generate_singbox_config(
+            &profile,
+            None,
+            RoutingMode::GlobalVpn,
+            RuleAction::Vpn,
+            &[],
+            "1.1.1.1",
+            "77.88.8.8",
+            "rustybox-tun",
+            1500,
+            "info",
+            false,
+            &excludes,
+        );
+
+        assert_eq!(
+            cfg["inbounds"][0]["route_exclude_address"],
+            json!(["9.9.9.9/32", "100.64.0.0/10", "100.96.34.32/32"])
+        );
+
+        if core_mgr.find_binary().is_some() {
+            let val_res = core_mgr.validate_config(&cfg);
+            assert!(
+                val_res.is_ok(),
+                "TUN exclude CIDR sing-box validation failed: {:?}",
                 val_res.err()
             );
         }

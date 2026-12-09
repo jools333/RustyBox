@@ -9,6 +9,8 @@ import {
   RefreshCw,
   Download,
   ArrowUpCircle,
+  Plus,
+  X,
 } from "lucide-react";
 import { AppConfig, TunPrerequisites, CoreStatus, APP_VERSION } from "../types";
 import { api, Update } from "../api";
@@ -37,6 +39,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [autoStart, setAutoStart] = useState(config.auto_start || false);
   const [autoConnect, setAutoConnect] = useState(config.auto_connect ?? false);
   const [disableIpv6, setDisableIpv6] = useState(config.disable_ipv6 ?? false);
+  const [tunExcludeCidrs, setTunExcludeCidrs] = useState<string[]>(
+    config.tun_exclude_cidrs ?? ["100.64.0.0/10"]
+  );
+  const [newExcludeCidr, setNewExcludeCidr] = useState("");
+  const [cidrError, setCidrError] = useState<string | null>(null);
   const [tunName, setTunName] = useState(config.tun_interface_name);
   const [tunMtu, setTunMtu] = useState<number>(config.tun_mtu ?? 1500);
   const [remoteDns, setRemoteDns] = useState(config.remote_dns);
@@ -153,6 +160,50 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const isValidIpOrCidr = (raw: string): boolean => {
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+    const slashIdx = trimmed.indexOf("/");
+    const ipPart = slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx);
+    const prefixPart = slashIdx === -1 ? null : trimmed.slice(slashIdx + 1);
+
+    const ipv4Regex =
+      /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+    const isV4 = ipv4Regex.test(ipPart);
+    const isV6 = !isV4 && ipPart.includes(":") && /^[0-9a-fA-F:]+$/.test(ipPart);
+
+    if (!isV4 && !isV6) return false;
+    if (prefixPart === null) return true;
+    if (!/^\d+$/.test(prefixPart)) return false;
+    const prefix = Number(prefixPart);
+    return isV4 ? prefix >= 0 && prefix <= 32 : prefix >= 0 && prefix <= 128;
+  };
+
+  const handleAddExcludeCidr = (valueToAdd?: string) => {
+    const candidate = (valueToAdd ?? newExcludeCidr).trim();
+    if (!candidate) {
+      setCidrError(null);
+      return;
+    }
+    if (!isValidIpOrCidr(candidate)) {
+      setCidrError("Invalid IP or CIDR (e.g. 100.64.0.0/10 or 100.96.34.32)");
+      return;
+    }
+    if (tunExcludeCidrs.includes(candidate)) {
+      setCidrError("Already in the exclusion list");
+      return;
+    }
+    setTunExcludeCidrs((prev) => [...prev, candidate]);
+    if (valueToAdd === undefined) {
+      setNewExcludeCidr("");
+    }
+    setCidrError(null);
+  };
+
+  const handleRemoveExcludeCidr = (cidr: string) => {
+    setTunExcludeCidrs((prev) => prev.filter((item) => item !== cidr));
+  };
+
   const handleSave = async () => {
     const updated: AppConfig = {
       ...config,
@@ -161,6 +212,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       auto_start: autoStart,
       auto_connect: autoConnect,
       disable_ipv6: disableIpv6,
+      tun_exclude_cidrs: tunExcludeCidrs,
       tun_interface_name: tunName,
       tun_mtu: Number(tunMtu) > 0 ? Number(tunMtu) : 1500,
       remote_dns: remoteDns,
@@ -494,6 +546,80 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 font-mono"
             />
           </div>
+        </div>
+
+        {/* Excluded Subnets / IPs (Bypass TUN) */}
+        <div className="p-3 bg-slate-900 border border-slate-800 rounded-xl space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <label className="font-medium text-slate-300 block">
+                Excluded Subnets / IPs (Bypass TUN)
+              </label>
+              <p className="text-[10px] text-slate-400 mt-0.5">
+                Traffic to these CIDRs or IPs bypasses the VPN adapter (e.g. Tailscale 100.64.0.0/10). Requires reconnect.
+              </p>
+            </div>
+            {!tunExcludeCidrs.includes("100.64.0.0/10") && (
+              <button
+                type="button"
+                onClick={() => handleAddExcludeCidr("100.64.0.0/10")}
+                className="shrink-0 px-2 py-1 bg-slate-800 hover:bg-slate-700 text-orange-400 rounded-lg text-[10px] font-medium transition-all"
+              >
+                + Tailscale
+              </button>
+            )}
+          </div>
+
+          {tunExcludeCidrs.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {tunExcludeCidrs.map((cidr) => (
+                <span
+                  key={cidr}
+                  className="inline-flex items-center gap-1 px-2 py-1 bg-slate-950 border border-slate-800 rounded-lg font-mono text-[11px] text-slate-200"
+                >
+                  {cidr}
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveExcludeCidr(cidr)}
+                    aria-label={`Remove ${cidr}`}
+                    className="text-slate-400 hover:text-rose-400 transition-colors"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : (
+            <p className="text-[10px] text-slate-500 italic">No excluded subnets configured.</p>
+          )}
+
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={newExcludeCidr}
+              onChange={(e) => {
+                setNewExcludeCidr(e.target.value);
+                if (cidrError) setCidrError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  handleAddExcludeCidr();
+                }
+              }}
+              placeholder="e.g. 100.64.0.0/10 or 100.96.34.32"
+              className="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 font-mono"
+            />
+            <button
+              type="button"
+              onClick={() => handleAddExcludeCidr()}
+              className="flex items-center gap-1 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-medium transition-all"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add
+            </button>
+          </div>
+          {cidrError && <p className="text-[10px] text-rose-400">{cidrError}</p>}
         </div>
 
         {/* DNS settings */}

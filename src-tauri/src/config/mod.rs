@@ -37,6 +37,10 @@ fn default_tun_mtu() -> u32 {
     1500
 }
 
+fn default_tun_exclude_cidrs() -> Vec<String> {
+    vec!["100.64.0.0/10".to_string()]
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AppConfig {
     pub version: u32,
@@ -67,6 +71,8 @@ pub struct AppConfig {
     pub auto_connect: bool,
     #[serde(default)]
     pub disable_ipv6: bool,
+    #[serde(default = "default_tun_exclude_cidrs")]
+    pub tun_exclude_cidrs: Vec<String>,
 }
 
 impl Default for AppConfig {
@@ -99,6 +105,7 @@ impl Default for AppConfig {
             auto_start: false,
             auto_connect: false,
             disable_ipv6: false,
+            tun_exclude_cidrs: default_tun_exclude_cidrs(),
         }
     }
 }
