@@ -38,6 +38,11 @@ polkit.addRule(function(action, subject) {
     if ((action.id == "org.freedesktop.resolve1.set-dns-servers" ||
          action.id == "org.freedesktop.resolve1.set-domains" ||
          action.id == "org.freedesktop.resolve1.set-default-route" ||
+         action.id == "org.freedesktop.resolve1.set-dns-over-tls" ||
+         action.id == "org.freedesktop.resolve1.set-dnssec" ||
+         action.id == "org.freedesktop.resolve1.set-llmnr" ||
+         action.id == "org.freedesktop.resolve1.set-mdns" ||
+         action.id == "org.freedesktop.resolve1.flush-caches" ||
          action.id == "org.freedesktop.resolve1.revert") &&
         subject.active == true && subject.local == true) {
         return polkit.Result.YES;
