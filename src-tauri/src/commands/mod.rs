@@ -250,7 +250,7 @@ pub fn get_config(state: State<'_, AppState>) -> AppConfig {
 }
 
 #[tauri::command]
-pub fn save_config(
+pub async fn save_config(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     mut config: AppConfig,
@@ -265,6 +265,9 @@ pub fn save_config(
         }
     }
 
+    let prev_config = state.config.get_config();
+    let needs_reload = prev_config.requires_core_reload(&config);
+
     state.routing.set_rules(config.rules.clone());
     state
         .routing
@@ -277,7 +280,16 @@ pub fn save_config(
     } else {
         state.core.set_custom_binary_path(None);
     }
-    state.config.save_config(config).map_err(|e| e.to_string())
+    state
+        .config
+        .save_config(config)
+        .map_err(|e| e.to_string())?;
+
+    if needs_reload {
+        state.vpn.reconnect().await.map_err(|e| e.to_string())?;
+    }
+
+    Ok(())
 }
 
 #[tauri::command]

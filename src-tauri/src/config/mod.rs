@@ -120,6 +120,26 @@ impl AppConfig {
         copy.profiles = copy.profiles.iter().map(|p| p.redacted_for_ui()).collect();
         copy
     }
+
+    /// Returns true if any setting that affects the running `sing-box` core
+    /// (TUN, routing, DNS, profiles, binary path, log level) differs from `other`.
+    pub fn requires_core_reload(&self, other: &Self) -> bool {
+        self.active_profile_id != other.active_profile_id
+            || self.work_profile_id != other.work_profile_id
+            || self.work_profile_enabled != other.work_profile_enabled
+            || self.routing_mode != other.routing_mode
+            || self.default_route_action != other.default_route_action
+            || self.rules != other.rules
+            || self.profiles != other.profiles
+            || self.remote_dns != other.remote_dns
+            || self.direct_dns != other.direct_dns
+            || self.singbox_path != other.singbox_path
+            || self.tun_interface_name != other.tun_interface_name
+            || self.tun_mtu != other.tun_mtu
+            || self.log_level != other.log_level
+            || self.disable_ipv6 != other.disable_ipv6
+            || self.tun_exclude_cidrs != other.tun_exclude_cidrs
+    }
 }
 
 #[derive(Clone)]
@@ -294,7 +314,27 @@ mod tests {
         let mgr = ConfigManager::new(path.clone());
         let cfg = mgr.get_config();
         assert_eq!(cfg.version, 1);
-
         assert!(path.exists());
+    }
+
+    #[test]
+    fn test_requires_core_reload() {
+        let base = AppConfig::default();
+        let mut ui_only = base.clone();
+        ui_only.close_to_tray = !base.close_to_tray;
+        ui_only.auto_check_updates = !base.auto_check_updates;
+        ui_only.auto_start = !base.auto_start;
+        ui_only.auto_connect = !base.auto_connect;
+        assert!(!base.requires_core_reload(&ui_only));
+
+        let mut core_changed = base.clone();
+        core_changed
+            .tun_exclude_cidrs
+            .push("10.0.0.0/8".to_string());
+        assert!(base.requires_core_reload(&core_changed));
+
+        let mut dns_changed = base.clone();
+        dns_changed.remote_dns = "8.8.8.8".to_string();
+        assert!(base.requires_core_reload(&dns_changed));
     }
 }

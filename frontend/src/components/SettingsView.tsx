@@ -511,7 +511,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Disable IPv6
             </label>
             <p className="text-[10px] text-slate-400 mt-0.5">
-              Use IPv4-only TUN addressing and DNS resolution (requires reconnect)
+              Use IPv4-only TUN addressing and DNS resolution (auto-applies on save)
             </p>
           </div>
           <input
@@ -560,7 +560,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 Excluded Subnets / IPs (Bypass TUN)
               </label>
               <p className="text-[10px] text-slate-400 mt-0.5">
-                Traffic to these CIDRs or IPs bypasses the VPN adapter (e.g. Tailscale 100.64.0.0/10). Requires reconnect.
+                Traffic to these CIDRs or IPs bypasses the VPN adapter (e.g. Tailscale 100.64.0.0/10, Docker 172.16.0.0/12). Auto-applies on save.
               </p>
             </div>
             {!tunExcludeCidrs.includes("100.64.0.0/10") && (
