@@ -38,7 +38,11 @@ fn default_tun_mtu() -> u32 {
 }
 
 fn default_tun_exclude_cidrs() -> Vec<String> {
-    vec!["100.64.0.0/10".to_string()]
+    vec![
+        "100.64.0.0/10".to_string(),
+        "172.16.0.0/12".to_string(),
+        "192.168.0.0/16".to_string(),
+    ]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

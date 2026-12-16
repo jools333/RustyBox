@@ -40,7 +40,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [autoConnect, setAutoConnect] = useState(config.auto_connect ?? false);
   const [disableIpv6, setDisableIpv6] = useState(config.disable_ipv6 ?? false);
   const [tunExcludeCidrs, setTunExcludeCidrs] = useState<string[]>(
-    config.tun_exclude_cidrs ?? ["100.64.0.0/10"]
+    config.tun_exclude_cidrs ?? [
+      "100.64.0.0/10",
+      "172.16.0.0/12",
+      "192.168.0.0/16",
+    ]
   );
   const [newExcludeCidr, setNewExcludeCidr] = useState("");
   const [cidrError, setCidrError] = useState<string | null>(null);

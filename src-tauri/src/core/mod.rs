@@ -2282,6 +2282,8 @@ mod tests {
 
         let excludes = vec![
             "100.64.0.0/10".to_string(),
+            "172.16.0.0/12".to_string(),
+            "192.168.0.0/16".to_string(),
             "100.96.34.32".to_string(),
             "9.9.9.9/32".to_string(), // duplicate of server IP, should not be duplicated
             "not-an-ip".to_string(),  // invalid, should be ignored with warning
@@ -2305,7 +2307,13 @@ mod tests {
 
         assert_eq!(
             cfg["inbounds"][0]["route_exclude_address"],
-            json!(["9.9.9.9/32", "100.64.0.0/10", "100.96.34.32/32"])
+            json!([
+                "9.9.9.9/32",
+                "100.64.0.0/10",
+                "172.16.0.0/12",
+                "192.168.0.0/16",
+                "100.96.34.32/32"
+            ])
         );
 
         if core_mgr.find_binary().is_some() {
