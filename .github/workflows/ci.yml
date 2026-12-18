@@ -47,17 +47,19 @@ jobs:
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Download sing-box and drivers (Windows)
+      - name: Download sing-box, xray, and drivers (Windows)
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
           .\scripts\download-singbox.ps1
+          .\scripts\download-xray.ps1
 
-      - name: Download sing-box (Linux / macOS)
+      - name: Download sing-box and xray (Linux / macOS)
         if: matrix.os == 'ubuntu-22.04' || matrix.os == 'macos-latest'
         run: |
-          chmod +x ./scripts/download-singbox.sh
+          chmod +x ./scripts/download-singbox.sh ./scripts/download-xray.sh
           ./scripts/download-singbox.sh
+          ./scripts/download-xray.sh
 
       - name: Build Frontend
         shell: bash
@@ -87,5 +89,7 @@ jobs:
             target/release/rustybox
             bin/sing-box.exe
             bin/sing-box
+            bin/xray.exe
+            bin/xray
             bin/wintun.dll
           if-no-files-found: warn

@@ -1,3 +1,5 @@
+pub mod xray;
+
 use crate::config::RoutingMode;
 use crate::logging::LogManager;
 use crate::profiles::{Profile, ProtocolConfig};
@@ -5,7 +7,7 @@ use crate::routing::{RoutingRule, RuleAction};
 use crate::tun::TunManager;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,16 +49,97 @@ pub struct CoreProcess {
     pub child: Child,
     pub pid: u32,
     pub config_path: PathBuf,
+    pub tun_interface_name: String,
+}
+
+pub struct XrayProcess {
+    pub child: Child,
+    pub pid: u32,
+    pub config_path: PathBuf,
+}
+
+#[derive(Default)]
+struct UpstreamHealth {
+    consecutive_errors: u32,
+    last_error: Option<String>,
+    last_error_at: Option<Instant>,
+}
+
+/// Extracts a concise upstream error reason when a sing-box log line indicates
+/// that the VPN proxy outbound (`[proxy]` / `[work]`) or `dns-remote` cannot
+/// reach the remote server. Ignores `direct` outbound failures.
+pub fn classify_upstream_error(line: &str) -> Option<String> {
+    if !line.contains("ERROR") {
+        return None;
+    }
+
+    let is_proxy_outbound =
+        line.contains("using outbound/") && (line.contains("[proxy]:") || line.contains("[work]:"));
+    let is_proxy_dns = line.contains("dns: exchange failed")
+        && (line.contains("dial UDP connection: dial ")
+            || line.contains("dial TCP connection: dial "));
+
+    if !is_proxy_outbound && !is_proxy_dns {
+        return None;
+    }
+
+    if line.contains("i/o timeout") {
+        Some("VPN server is not responding (dial timeout)".to_string())
+    } else if line.contains("initialize vision:")
+        || line.contains("not a valid supported TLS connection")
+    {
+        Some("Incompatible VLESS profile: Vision flow requires TLS/REALITY".to_string())
+    } else if line.contains("connection refused") {
+        Some("VPN server refused the connection".to_string())
+    } else if line.contains("connection reset by peer") {
+        Some("Connection reset by VPN server".to_string())
+    } else if line.contains("no route to host") || line.contains("network is unreachable") {
+        Some("VPN server is unreachable from the current network".to_string())
+    } else {
+        None
+    }
+}
+
+fn record_upstream_error_reason(health: &Arc<Mutex<UpstreamHealth>>, reason: String) {
+    if let Ok(mut guard) = health.lock() {
+        let now = Instant::now();
+        let expired = guard
+            .last_error_at
+            .map(|t| now.duration_since(t) > Duration::from_secs(30))
+            .unwrap_or(true);
+        if expired {
+            guard.consecutive_errors = 1;
+        } else {
+            guard.consecutive_errors = guard.consecutive_errors.saturating_add(1);
+        }
+        guard.last_error = Some(reason);
+        guard.last_error_at = Some(now);
+    }
+}
+
+fn record_upstream_health_line(health: &Arc<Mutex<UpstreamHealth>>, line: &str) {
+    if let Some(reason) = classify_upstream_error(line) {
+        record_upstream_error_reason(health, reason);
+    }
+}
+
+fn record_xray_health_line(health: &Arc<Mutex<UpstreamHealth>>, line: &str) {
+    if let Some(reason) = xray::classify_xray_upstream_error(line) {
+        record_upstream_error_reason(health, reason);
+    }
 }
 
 #[derive(Clone)]
 pub struct CoreManager {
     process: Arc<Mutex<Option<CoreProcess>>>,
+    xray_process: Arc<Mutex<Option<XrayProcess>>>,
     custom_binary_path: Arc<Mutex<Option<PathBuf>>>,
     resource_dir: Arc<Mutex<Option<PathBuf>>>,
     cached_version: Arc<Mutex<Option<String>>>,
     recent_output: Arc<Mutex<VecDeque<String>>>,
+    xray_recent_output: Arc<Mutex<VecDeque<String>>>,
     last_exit_error: Arc<Mutex<Option<String>>>,
+    upstream_health: Arc<Mutex<UpstreamHealth>>,
     log_manager: LogManager,
     tun_manager: TunManager,
     #[cfg(all(feature = "gui", target_os = "android"))]
@@ -138,7 +221,7 @@ fn detect_level(line: &str) -> &'static str {
 }
 
 #[cfg(unix)]
-fn ensure_executable(path: &std::path::Path) {
+pub(crate) fn ensure_executable(path: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;
     if let Ok(metadata) = std::fs::metadata(path) {
         let mut perms = metadata.permissions();
@@ -151,7 +234,7 @@ fn ensure_executable(path: &std::path::Path) {
 }
 
 #[cfg(not(unix))]
-fn ensure_executable(_path: &std::path::Path) {}
+pub(crate) fn ensure_executable(_path: &std::path::Path) {}
 
 /// Normalizes a path on Windows by stripping the extended-length verbatim prefix `\\?\`
 /// or `\\?\UNC\` so that standard Win32 subprocesses, shell tools, and working directory
@@ -217,11 +300,14 @@ impl CoreManager {
     pub fn new(log_manager: LogManager) -> Self {
         Self {
             process: Arc::new(Mutex::new(None)),
+            xray_process: Arc::new(Mutex::new(None)),
             custom_binary_path: Arc::new(Mutex::new(None)),
             resource_dir: Arc::new(Mutex::new(None)),
             cached_version: Arc::new(Mutex::new(None)),
             recent_output: Arc::new(Mutex::new(VecDeque::new())),
+            xray_recent_output: Arc::new(Mutex::new(VecDeque::new())),
             last_exit_error: Arc::new(Mutex::new(None)),
+            upstream_health: Arc::new(Mutex::new(UpstreamHealth::default())),
             log_manager,
             tun_manager: TunManager::new(),
             #[cfg(all(feature = "gui", target_os = "android"))]
@@ -236,8 +322,36 @@ impl CoreManager {
         }
     }
 
+    fn reset_upstream_health(&self) {
+        if let Ok(mut guard) = self.upstream_health.lock() {
+            *guard = UpstreamHealth::default();
+        }
+    }
+
+    /// Returns a user-facing warning if sing-box is running but repeated
+    /// recent proxy dial errors indicate the upstream VPN server is unreachable.
+    pub fn get_upstream_warning(&self) -> Option<String> {
+        let guard = self.upstream_health.lock().ok()?;
+        let last_at = guard.last_error_at?;
+        if guard.consecutive_errors >= 3 && last_at.elapsed() <= Duration::from_secs(25) {
+            guard.last_error.clone()
+        } else {
+            None
+        }
+    }
+
     fn recent_output_text(&self) -> String {
         self.recent_output
+            .lock()
+            .map(|recent| {
+                let lines: Vec<String> = recent.iter().cloned().collect();
+                format_diagnostic_lines(&lines)
+            })
+            .unwrap_or_default()
+    }
+
+    fn xray_recent_output_text(&self) -> String {
+        self.xray_recent_output
             .lock()
             .map(|recent| {
                 let lines: Vec<String> = recent.iter().cloned().collect();
@@ -276,35 +390,88 @@ impl CoreManager {
 
         #[cfg(not(all(feature = "gui", target_os = "android")))]
         {
-            let mut lock = match self.process.lock() {
-                Ok(lock) => lock,
-                Err(_) => return false,
-            };
+            let sb_alive = {
+                let mut lock = match self.process.lock() {
+                    Ok(lock) => lock,
+                    Err(_) => return false,
+                };
 
-            let proc = match lock.as_mut() {
-                Some(proc) => proc,
-                None => return false,
-            };
+                let proc = match lock.as_mut() {
+                    Some(proc) => proc,
+                    None => return false,
+                };
 
-            match proc.child.try_wait() {
-                Ok(None) => true,
-                Ok(Some(status)) => {
-                    let output = self.recent_output_text();
-                    let message = if output.is_empty() {
-                        format!("sing-box core exited unexpectedly ({})", status)
-                    } else {
-                        format!("sing-box core exited unexpectedly ({}): {}", status, output)
-                    };
-                    self.log_manager.add_log("error", &message);
-                    if let Ok(mut last) = self.last_exit_error.lock() {
-                        *last = Some(message);
+                match proc.child.try_wait() {
+                    Ok(None) => true,
+                    Ok(Some(status)) => {
+                        let output = self.recent_output_text();
+                        let message = if output.is_empty() {
+                            format!("sing-box core exited unexpectedly ({})", status)
+                        } else {
+                            format!("sing-box core exited unexpectedly ({}): {}", status, output)
+                        };
+                        self.log_manager.add_log("error", &message);
+                        if let Ok(mut last) = self.last_exit_error.lock() {
+                            *last = Some(message);
+                        }
+                        let _ = std::fs::remove_file(&proc.config_path);
+                        *lock = None;
+                        false
                     }
-                    let _ = std::fs::remove_file(&proc.config_path);
-                    *lock = None;
+                    Err(_) => false,
+                }
+            };
+
+            if !sb_alive {
+                return false;
+            }
+
+            // If an Xray sidecar is active for this session, make sure it is still alive too.
+            let xray_died = {
+                if let Ok(mut xlock) = self.xray_process.lock() {
+                    if let Some(xproc) = xlock.as_mut() {
+                        match xproc.child.try_wait() {
+                            Ok(None) => false,
+                            Ok(Some(status)) => {
+                                let output = self.xray_recent_output_text();
+                                let message = if output.is_empty() {
+                                    format!("xray sidecar exited unexpectedly ({})", status)
+                                } else {
+                                    format!(
+                                        "xray sidecar exited unexpectedly ({}): {}",
+                                        status, output
+                                    )
+                                };
+                                self.log_manager.add_log("error", &message);
+                                if let Ok(mut last) = self.last_exit_error.lock() {
+                                    *last = Some(message);
+                                }
+                                let _ = std::fs::remove_file(&xproc.config_path);
+                                *xlock = None;
+                                true
+                            }
+                            Err(_) => true,
+                        }
+                    } else {
+                        false
+                    }
+                } else {
                     false
                 }
-                Err(_) => false,
+            };
+
+            if xray_died {
+                // Gracefully stop sing-box in the background so TUN/DNS are restored cleanly.
+                let cm = self.clone();
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        let _ = cm.stop_core().await;
+                    });
+                }
+                return false;
             }
+
+            true
         }
     }
 
@@ -882,6 +1049,41 @@ impl CoreManager {
         disable_ipv6: bool,
         tun_exclude_cidrs: &[String],
     ) -> serde_json::Value {
+        let empty_bridges = HashMap::new();
+        self.generate_singbox_config_with_xray(
+            profile,
+            work_profile,
+            routing_mode,
+            default_action,
+            rules,
+            remote_dns,
+            _direct_dns,
+            tun_interface_name,
+            tun_mtu,
+            log_level,
+            disable_ipv6,
+            tun_exclude_cidrs,
+            &empty_bridges,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_singbox_config_with_xray(
+        &self,
+        profile: &Profile,
+        work_profile: Option<&Profile>,
+        routing_mode: RoutingMode,
+        default_action: RuleAction,
+        rules: &[RoutingRule],
+        remote_dns: &str,
+        _direct_dns: &str,
+        tun_interface_name: &str,
+        tun_mtu: u32,
+        log_level: &str,
+        disable_ipv6: bool,
+        tun_exclude_cidrs: &[String],
+        xray_bridge_ports: &HashMap<&str, u16>,
+    ) -> serde_json::Value {
         let mut endpoints = Vec::new();
         let mut outbounds = Vec::new();
 
@@ -890,12 +1092,40 @@ impl CoreManager {
             "tag": "direct"
         }));
 
-        // Add main profile as "proxy"
-        Self::add_profile_target(profile, "proxy", &mut outbounds, &mut endpoints);
+        // Add main profile as "proxy" (either directly or bridged via local Xray SOCKS5)
+        if let Some(&port) = xray_bridge_ports.get("proxy") {
+            outbounds.insert(
+                0,
+                json!({
+                    "type": "socks",
+                    "tag": "proxy",
+                    "server": "127.0.0.1",
+                    "server_port": port,
+                    "version": "5",
+                    "inet4_bind_address": "127.0.0.1"
+                }),
+            );
+        } else {
+            Self::add_profile_target(profile, "proxy", &mut outbounds, &mut endpoints);
+        }
 
         // Add secondary work profile as "work" if present
         if let Some(work) = work_profile {
-            Self::add_profile_target(work, "work", &mut outbounds, &mut endpoints);
+            if let Some(&port) = xray_bridge_ports.get("work") {
+                outbounds.insert(
+                    0,
+                    json!({
+                        "type": "socks",
+                        "tag": "work",
+                        "server": "127.0.0.1",
+                        "server_port": port,
+                        "version": "5",
+                        "inet4_bind_address": "127.0.0.1"
+                    }),
+                );
+            } else {
+                Self::add_profile_target(work, "work", &mut outbounds, &mut endpoints);
+            }
         }
 
         let mut dns_rules = Vec::new();
@@ -1189,36 +1419,271 @@ impl CoreManager {
     }
 
     pub async fn start_core(&self, config: serde_json::Value) -> Result<u32, CoreError> {
+        self.start_core_with_xray(config, None, Vec::new()).await
+    }
+
+    pub async fn start_core_with_xray(
+        &self,
+        config: serde_json::Value,
+        xray_config: Option<serde_json::Value>,
+        xray_ports: Vec<u16>,
+    ) -> Result<u32, CoreError> {
         #[cfg(all(feature = "gui", target_os = "android"))]
         {
-            return self.start_core_android(&config).await;
+            let _ = xray_ports;
+            return self.start_core_android(&config, xray_config.as_ref()).await;
         }
 
         #[cfg(not(all(feature = "gui", target_os = "android")))]
-        match self.start_core_attempt(&config).await {
-            Ok(pid) => Ok(pid),
-            Err(CoreError::StartFailed(ref msg))
-                if msg.contains("Cannot create a file when that file already exists")
-                    || msg.contains("open existing adapter: Element not found")
-                    || msg.contains("configure tun interface") =>
-            {
-                self.log_manager.add_log(
-                    "warn",
-                    "Detected TUN adapter collision from previous session; performing deep cleanup and retrying...",
-                );
-                #[cfg(target_os = "windows")]
-                {
-                    self.tun_manager.cleanup_stale_adapter("rustybox-tun");
-                    tokio::time::sleep(Duration::from_millis(1000)).await;
-                }
-                self.start_core_attempt(&config).await
+        {
+            if let Some(ref xcfg) = xray_config {
+                self.start_xray_sidecar(xcfg, &xray_ports).await?;
             }
-            Err(e) => Err(e),
+
+            let res = match self.start_core_attempt(&config).await {
+                Ok(pid) => Ok(pid),
+                Err(CoreError::StartFailed(ref msg))
+                    if msg.contains("Cannot create a file when that file already exists")
+                        || msg.contains("open existing adapter: Element not found")
+                        || msg.contains("configure tun interface") =>
+                {
+                    self.log_manager.add_log(
+                        "warn",
+                        "Detected TUN adapter collision from previous session; performing deep cleanup and retrying...",
+                    );
+                    #[cfg(any(target_os = "windows", target_os = "linux"))]
+                    {
+                        let tun_name = config["inbounds"]
+                            .as_array()
+                            .and_then(|arr| arr.first())
+                            .and_then(|inb| inb["interface_name"].as_str())
+                            .unwrap_or("rustybox-tun");
+                        self.tun_manager.cleanup_stale_adapter(tun_name);
+                        tokio::time::sleep(Duration::from_millis(1000)).await;
+                    }
+                    self.start_core_attempt(&config).await
+                }
+                Err(e) => Err(e),
+            };
+
+            if res.is_err() && xray_config.is_some() {
+                self.stop_xray_sidecar().await;
+            }
+            res
+        }
+    }
+
+    #[cfg(not(all(feature = "gui", target_os = "android")))]
+    async fn start_xray_sidecar(
+        &self,
+        xray_config: &serde_json::Value,
+        ports: &[u16],
+    ) -> Result<u32, CoreError> {
+        self.stop_xray_sidecar().await;
+
+        let res_dir = self.resource_dir.lock().ok().and_then(|g| g.clone());
+        let sb_path = self.find_binary();
+        let xray_binary = xray::find_xray_binary(res_dir.as_deref(), sb_path.as_deref())
+            .ok_or_else(|| {
+                CoreError::StartFailed(
+                    "xray binary not found (required for VLESS Encryption / finalmask profiles). Please run scripts/download-xray or reinstall RustyBox.".to_string(),
+                )
+            })?;
+
+        xray::validate_xray_config(&xray_binary, xray_config)?;
+
+        let temp_dir = std::env::temp_dir();
+        let config_path = temp_dir.join(format!("rustybox_xray_{}.json", uuid::Uuid::new_v4()));
+        let json_str = serde_json::to_string_pretty(xray_config)?;
+        crate::secrets::write_secure_file(&config_path, json_str.as_bytes())?;
+
+        if let Ok(mut recent) = self.xray_recent_output.lock() {
+            recent.clear();
+        }
+
+        self.log_manager.add_log(
+            "info",
+            &format!(
+                "Starting xray sidecar with binary {}",
+                xray_binary.display()
+            ),
+        );
+
+        let mut cmd = Command::new(&xray_binary);
+        if let Some(parent) = xray_binary.parent() {
+            cmd.current_dir(parent);
+        }
+        cmd.arg("run")
+            .arg("-c")
+            .arg(&config_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        #[cfg(target_os = "windows")]
+        {
+            cmd.creation_flags(0x08000000 | 0x00000200);
+        }
+
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                let _ = std::fs::remove_file(&config_path);
+                return Err(CoreError::Io(e));
+            }
+        };
+        let pid = child.id().unwrap_or(0);
+
+        if let Some(stdout) = child.stdout.take() {
+            let log_mgr = self.log_manager.clone();
+            let recent = self.xray_recent_output.clone();
+            let health = self.upstream_health.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stdout).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    record_xray_health_line(&health, &line);
+                    if let Ok(mut recent) = recent.lock() {
+                        if recent.len() >= 40 {
+                            recent.pop_front();
+                        }
+                        recent.push_back(line.clone());
+                    }
+                    let level = detect_level(&line);
+                    log_mgr.add_log(level, &format!("[xray] {}", line));
+                }
+            });
+        }
+
+        if let Some(stderr) = child.stderr.take() {
+            let log_mgr = self.log_manager.clone();
+            let recent = self.xray_recent_output.clone();
+            let health = self.upstream_health.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    record_xray_health_line(&health, &line);
+                    if let Ok(mut recent) = recent.lock() {
+                        if recent.len() >= 40 {
+                            recent.pop_front();
+                        }
+                        recent.push_back(line.clone());
+                    }
+                    let level = detect_level(&line);
+                    log_mgr.add_log(level, &format!("[xray] {}", line));
+                }
+            });
+        }
+
+        {
+            let mut lock = self
+                .xray_process
+                .lock()
+                .map_err(|e| CoreError::Lock(e.to_string()))?;
+            *lock = Some(XrayProcess {
+                child,
+                pid,
+                config_path: config_path.clone(),
+            });
+        }
+
+        // Wait up to 5s for Xray's loopback SOCKS5 listener(s) to accept connections.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let exited_status = {
+                let mut lock = self
+                    .xray_process
+                    .lock()
+                    .map_err(|e| CoreError::Lock(e.to_string()))?;
+                match lock.as_mut() {
+                    Some(proc) => match proc.child.try_wait() {
+                        Ok(Some(status)) => Some(status),
+                        Ok(None) => None,
+                        Err(_) => None,
+                    },
+                    None => None,
+                }
+            };
+
+            if let Some(status) = exited_status {
+                if let Ok(mut lock) = self.xray_process.lock() {
+                    *lock = None;
+                }
+                let _ = std::fs::remove_file(&config_path);
+                let details = self.xray_recent_output_text();
+                let msg = if details.is_empty() {
+                    format!("xray sidecar exited during startup ({})", status)
+                } else {
+                    format!(
+                        "xray sidecar exited during startup ({}): {}",
+                        status, details
+                    )
+                };
+                self.log_manager.add_log("error", &msg);
+                return Err(CoreError::StartFailed(msg));
+            }
+
+            let mut all_ready = true;
+            for &port in ports {
+                if tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .is_err()
+                {
+                    all_ready = false;
+                    break;
+                }
+            }
+            if all_ready {
+                break;
+            }
+
+            if Instant::now() >= deadline {
+                self.stop_xray_sidecar().await;
+                let details = self.xray_recent_output_text();
+                let msg = if details.is_empty() {
+                    "xray sidecar startup timed out waiting for SOCKS5 bridge".to_string()
+                } else {
+                    format!("xray sidecar startup timed out: {}", details)
+                };
+                self.log_manager.add_log("error", &msg);
+                return Err(CoreError::StartFailed(msg));
+            }
+
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        self.log_manager.add_log(
+            "info",
+            &format!("xray sidecar started successfully (PID: {})", pid),
+        );
+        Ok(pid)
+    }
+
+    #[cfg(not(all(feature = "gui", target_os = "android")))]
+    async fn stop_xray_sidecar(&self) {
+        let xproc_opt = {
+            if let Ok(mut lock) = self.xray_process.lock() {
+                lock.take()
+            } else {
+                None
+            }
+        };
+
+        if let Some(mut xproc) = xproc_opt {
+            self.log_manager
+                .add_log("info", "Stopping xray sidecar process...");
+            graceful_terminate_child(&mut xproc.child, xproc.pid, 3000).await;
+            let _ = std::fs::remove_file(&xproc.config_path);
+            self.log_manager.add_log("info", "xray sidecar stopped");
         }
     }
 
     #[cfg(all(feature = "gui", target_os = "android"))]
-    async fn start_core_android(&self, config: &serde_json::Value) -> Result<u32, CoreError> {
+    async fn start_core_android(
+        &self,
+        config: &serde_json::Value,
+        xray_config: Option<&serde_json::Value>,
+    ) -> Result<u32, CoreError> {
         let handle = self
             .app_handle
             .lock()
@@ -1233,13 +1698,23 @@ impl CoreManager {
         }
 
         let json_str = serde_json::to_string_pretty(config)?;
-        self.log_manager
-            .add_log("info", "Starting Android VPN service via libbox...");
+        let xray_json = match xray_config {
+            Some(xcfg) => Some(serde_json::to_string_pretty(xcfg)?),
+            None => None,
+        };
+        self.log_manager.add_log(
+            "info",
+            if xray_json.is_some() {
+                "Starting Android VPN service via libbox + xray sidecar..."
+            } else {
+                "Starting Android VPN service via libbox..."
+            },
+        );
 
         let h = handle.clone();
         tokio::task::spawn_blocking(move || {
             use tauri_plugin_rustybox_vpn::RustyBoxVpnExt;
-            h.rustybox_vpn().start_vpn(json_str)
+            h.rustybox_vpn().start_vpn(json_str, xray_json)
         })
         .await
         .map_err(|e| CoreError::StartFailed(format!("Task join error: {}", e)))?
@@ -1300,6 +1775,14 @@ impl CoreManager {
         if let Ok(mut last) = self.last_exit_error.lock() {
             *last = None;
         }
+        self.reset_upstream_health();
+
+        let tun_interface_name = config["inbounds"]
+            .as_array()
+            .and_then(|arr| arr.first())
+            .and_then(|inb| inb["interface_name"].as_str())
+            .unwrap_or("rustybox-tun")
+            .to_string();
 
         self.log_manager.add_log(
             "info",
@@ -1307,9 +1790,9 @@ impl CoreManager {
         );
 
         // Pre-flight cleanup: remove any orphaned or conflicting TUN adapter left over from crashes
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         {
-            self.tun_manager.cleanup_stale_adapter("rustybox-tun");
+            self.tun_manager.cleanup_stale_adapter(&tun_interface_name);
         }
 
         let mut cmd = Command::new(&binary);
@@ -1345,12 +1828,14 @@ impl CoreManager {
             let log_mgr = self.log_manager.clone();
             let recent = self.recent_output.clone();
             let started = started_flag.clone();
+            let health = self.upstream_health.clone();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stdout).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
                     if line.contains("sing-box started") {
                         started.store(true, Ordering::SeqCst);
                     }
+                    record_upstream_health_line(&health, &line);
                     if let Ok(mut recent) = recent.lock() {
                         if recent.len() >= 40 {
                             recent.pop_front();
@@ -1367,6 +1852,7 @@ impl CoreManager {
             let log_mgr = self.log_manager.clone();
             let recent = self.recent_output.clone();
             let started = started_flag.clone();
+            let health = self.upstream_health.clone();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
@@ -1374,6 +1860,7 @@ impl CoreManager {
                     if line.contains("sing-box started") {
                         started.store(true, Ordering::SeqCst);
                     }
+                    record_upstream_health_line(&health, &line);
                     if let Ok(mut recent) = recent.lock() {
                         if recent.len() >= 40 {
                             recent.pop_front();
@@ -1395,6 +1882,7 @@ impl CoreManager {
                 child,
                 pid,
                 config_path: config_path.clone(),
+                tun_interface_name,
             });
         }
 
@@ -1548,98 +2036,110 @@ impl CoreManager {
                 self.log_manager
                     .add_log("info", "Stopping sing-box core process...");
 
-                #[cfg(target_os = "windows")]
-                {
-                    extern "system" {
-                        fn AttachConsole(dwProcessId: u32) -> i32;
-                        fn FreeConsole() -> i32;
-                        fn GenerateConsoleCtrlEvent(dwCtrlEvent: u32, dwProcessGroupId: u32)
-                            -> i32;
-                        fn SetConsoleCtrlHandler(
-                            handlerRoutine: Option<extern "system" fn(u32) -> i32>,
-                            add: i32,
-                        ) -> i32;
-                        fn GetStdHandle(nStdHandle: u32) -> isize;
-                        fn SetStdHandle(nStdHandle: u32, hHandle: isize) -> i32;
-                    }
-                    extern "system" fn ignore_console_ctrl(_: u32) -> i32 {
-                        1 // TRUE: event handled, prevents Windows from terminating the parent process
-                    }
-                    const CTRL_BREAK_EVENT: u32 = 1;
-                    const STD_INPUT_HANDLE: u32 = 0xFFFFFFF6;
-                    const STD_OUTPUT_HANDLE: u32 = 0xFFFFFFF5;
-                    const STD_ERROR_HANDLE: u32 = 0xFFFFFFF4;
-
-                    // Signal sing-box for graceful teardown (routes restore and Wintun adapter cleanup)
-                    unsafe {
-                        let h_in = GetStdHandle(STD_INPUT_HANDLE);
-                        let h_out = GetStdHandle(STD_OUTPUT_HANDLE);
-                        let h_err = GetStdHandle(STD_ERROR_HANDLE);
-
-                        if AttachConsole(proc.pid) != 0 {
-                            SetConsoleCtrlHandler(Some(ignore_console_ctrl), 1);
-                            // Send CTRL_BREAK specifically to the child's process group (proc.pid)
-                            GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, proc.pid);
-                            FreeConsole();
-                            SetConsoleCtrlHandler(Some(ignore_console_ctrl), 0);
-
-                            // FreeConsole invalidates std handles for the process. Restore them:
-                            SetStdHandle(STD_INPUT_HANDLE, h_in);
-                            SetStdHandle(STD_OUTPUT_HANDLE, h_out);
-                            SetStdHandle(STD_ERROR_HANDLE, h_err);
-                        } else {
-                            GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, proc.pid);
-                        }
-                    }
-                    // Wait up to 5s for graceful exit (routes restore and Wintun adapter cleanup)
-                    let graceful_exit =
-                        tokio::time::timeout(Duration::from_millis(5000), proc.child.wait()).await;
-
-                    if graceful_exit.is_err() {
-                        let _ = proc.child.kill().await;
-                    }
-                }
-
-                #[cfg(unix)]
-                {
-                    extern "C" {
-                        fn kill(pid: i32, sig: i32) -> i32;
-                    }
-                    const SIGTERM: i32 = 15;
-                    if proc.pid > 0 {
-                        unsafe {
-                            kill(proc.pid as i32, SIGTERM);
-                        }
-                    }
-                    // Wait up to 5s for graceful exit (routes & DNS restoration, utun/tun cleanup)
-                    let graceful_exit =
-                        tokio::time::timeout(Duration::from_millis(5000), proc.child.wait()).await;
-
-                    if graceful_exit.is_err() {
-                        let _ = proc.child.kill().await;
-                    }
-                }
-
-                #[cfg(not(any(target_os = "windows", unix)))]
-                {
-                    let _ = proc.child.kill().await;
-                }
+                graceful_terminate_child(&mut proc.child, proc.pid, 5000).await;
 
                 let _ = std::fs::remove_file(&proc.config_path);
+                self.reset_upstream_health();
 
-                // Clean up any residual adapter
-                #[cfg(target_os = "windows")]
+                // Clean up any residual adapter (and Linux per-link DNS/routes if SIGKILL was needed)
+                #[cfg(any(target_os = "windows", target_os = "linux"))]
                 {
-                    self.tun_manager.cleanup_stale_adapter("rustybox-tun");
+                    self.tun_manager
+                        .cleanup_stale_adapter(&proc.tun_interface_name);
                 }
+
+                self.stop_xray_sidecar().await;
 
                 self.log_manager
                     .add_log("info", "sing-box core process stopped");
                 Ok(())
             } else {
-                Err(CoreError::NotRunning)
+                let had_xray = self
+                    .xray_process
+                    .lock()
+                    .map(|g| g.is_some())
+                    .unwrap_or(false);
+                if had_xray {
+                    self.stop_xray_sidecar().await;
+                    Ok(())
+                } else {
+                    Err(CoreError::NotRunning)
+                }
             }
         }
+    }
+}
+
+#[cfg(not(all(feature = "gui", target_os = "android")))]
+async fn graceful_terminate_child(child: &mut Child, pid: u32, timeout_ms: u64) {
+    #[cfg(target_os = "windows")]
+    {
+        extern "system" {
+            fn AttachConsole(dwProcessId: u32) -> i32;
+            fn FreeConsole() -> i32;
+            fn GenerateConsoleCtrlEvent(dwCtrlEvent: u32, dwProcessGroupId: u32) -> i32;
+            fn SetConsoleCtrlHandler(
+                handlerRoutine: Option<extern "system" fn(u32) -> i32>,
+                add: i32,
+            ) -> i32;
+            fn GetStdHandle(nStdHandle: u32) -> isize;
+            fn SetStdHandle(nStdHandle: u32, hHandle: isize) -> i32;
+        }
+        extern "system" fn ignore_console_ctrl(_: u32) -> i32 {
+            1 // TRUE: event handled, prevents Windows from terminating the parent process
+        }
+        const CTRL_BREAK_EVENT: u32 = 1;
+        const STD_INPUT_HANDLE: u32 = 0xFFFFFFF6;
+        const STD_OUTPUT_HANDLE: u32 = 0xFFFFFFF5;
+        const STD_ERROR_HANDLE: u32 = 0xFFFFFFF4;
+
+        unsafe {
+            let h_in = GetStdHandle(STD_INPUT_HANDLE);
+            let h_out = GetStdHandle(STD_OUTPUT_HANDLE);
+            let h_err = GetStdHandle(STD_ERROR_HANDLE);
+
+            if AttachConsole(pid) != 0 {
+                SetConsoleCtrlHandler(Some(ignore_console_ctrl), 1);
+                GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid);
+                FreeConsole();
+                SetConsoleCtrlHandler(Some(ignore_console_ctrl), 0);
+
+                SetStdHandle(STD_INPUT_HANDLE, h_in);
+                SetStdHandle(STD_OUTPUT_HANDLE, h_out);
+                SetStdHandle(STD_ERROR_HANDLE, h_err);
+            } else {
+                GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid);
+            }
+        }
+        let graceful_exit =
+            tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait()).await;
+        if graceful_exit.is_err() {
+            let _ = child.kill().await;
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        const SIGTERM: i32 = 15;
+        if pid > 0 {
+            unsafe {
+                kill(pid as i32, SIGTERM);
+            }
+        }
+        let graceful_exit =
+            tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait()).await;
+        if graceful_exit.is_err() {
+            let _ = child.kill().await;
+        }
+    }
+
+    #[cfg(not(any(target_os = "windows", unix)))]
+    {
+        let _ = (pid, timeout_ms);
+        let _ = child.kill().await;
     }
 }
 
@@ -1664,6 +2164,7 @@ mod tests {
             public_key: Some("enlGdIoYJfgX5TRxi5iQnDDFG-6TVwrPLtj00OdXvlM".to_string()),
             short_id: Some("1234".to_string()),
             tls_fragment: false,
+            ..Default::default()
         };
         let profile = Profile::new_vless(
             "Test Reality".to_string(),
@@ -1955,6 +2456,7 @@ mod tests {
             public_key: None,
             short_id: None,
             tls_fragment: false,
+            ..Default::default()
         };
         let main_profile = Profile::new_vless(
             "Main VLESS".to_string(),
@@ -2117,6 +2619,7 @@ mod tests {
                 public_key: None,
                 short_id: None,
                 tls_fragment: false,
+                ..Default::default()
             },
         );
 
@@ -2171,6 +2674,7 @@ mod tests {
                 public_key: None,
                 short_id: None,
                 tls_fragment: false,
+                ..Default::default()
             },
         );
 
@@ -2235,6 +2739,7 @@ mod tests {
                 public_key: Some("enlGdIoYJfgX5TRxi5iQnDDFG-6TVwrPLtj00OdXvlM".to_string()),
                 short_id: Some("1234".to_string()),
                 tls_fragment: true,
+                ..Default::default()
             },
         );
 
@@ -2321,6 +2826,88 @@ mod tests {
             assert!(
                 val_res.is_ok(),
                 "TUN exclude CIDR sing-box validation failed: {:?}",
+                val_res.err()
+            );
+        }
+    }
+
+    #[test]
+    fn test_upstream_health_detection() {
+        let log_mgr = LogManager::default();
+        let core_mgr = CoreManager::new(log_mgr);
+
+        let direct_err = "ERROR [123 5.0s] connection: open connection to 192.168.1.55:2283 using outbound/direct[direct]: dial tcp 192.168.1.55:2283: i/o timeout";
+        assert!(classify_upstream_error(direct_err).is_none());
+
+        let proxy_err = "ERROR [456 5.0s] connection: open connection to 142.251.38.106:443 using outbound/vless[proxy]: dial tcp 45.145.40.13:443: i/o timeout";
+        let dns_err = "ERROR [789 5.0s] dns: exchange failed for connectivity-check.ubuntu.com. IN A: dial UDP connection: dial tcp 45.145.40.13:443: i/o timeout";
+
+        assert!(classify_upstream_error(proxy_err).is_some());
+        assert!(classify_upstream_error(dns_err).is_some());
+
+        record_upstream_health_line(&core_mgr.upstream_health, direct_err);
+        assert!(core_mgr.get_upstream_warning().is_none());
+
+        record_upstream_health_line(&core_mgr.upstream_health, proxy_err);
+        record_upstream_health_line(&core_mgr.upstream_health, dns_err);
+        assert!(core_mgr.get_upstream_warning().is_none());
+
+        record_upstream_health_line(&core_mgr.upstream_health, proxy_err);
+        let warning = core_mgr.get_upstream_warning();
+        assert!(warning.is_some());
+        assert!(warning.unwrap().contains("not responding"));
+
+        core_mgr.reset_upstream_health();
+        assert!(core_mgr.get_upstream_warning().is_none());
+    }
+
+    #[test]
+    fn test_generate_singbox_config_with_xray_bridge() {
+        let log_mgr = LogManager::default();
+        let core_mgr = CoreManager::new(log_mgr);
+
+        let uri = "vless://b831381d-6324-4d53-ad4f-8cda98b3f811@185.93.33.33:554?encryption=mlkem768x25519plus.random.0rtt.TESTKEY123456&security=none&type=tcp&flow=xtls-rprx-vision&fm=%7B%22tcp%22%3A%5B%7B%22type%22%3A%22header-custom%22%2C%22settings%22%3A%7B%22clients%22%3A%5B%5B%7B%22type%22%3A%22hex%22%2C%22packet%22%3A%224f5054494f4e53%22%7D%5D%5D%7D%7D%5D%7D#Gemini";
+        let profile = crate::profiles::parse_profile_uri(uri).expect("should parse Gemini URI");
+        assert!(profile.requires_xray());
+
+        let mut bridges = HashMap::new();
+        bridges.insert("proxy", 18080);
+
+        let cfg = core_mgr.generate_singbox_config_with_xray(
+            &profile,
+            None,
+            RoutingMode::GlobalVpn,
+            RuleAction::Vpn,
+            &[],
+            "1.1.1.1",
+            "77.88.8.8",
+            "rustybox-tun",
+            1500,
+            "info",
+            true,
+            &[],
+            &bridges,
+        );
+
+        let proxy_out = &cfg["outbounds"][0];
+        assert_eq!(proxy_out["type"], "socks");
+        assert_eq!(proxy_out["tag"], "proxy");
+        assert_eq!(proxy_out["server"], "127.0.0.1");
+        assert_eq!(proxy_out["server_port"], 18080);
+        assert_eq!(proxy_out["version"], "5");
+        assert_eq!(proxy_out["inet4_bind_address"], "127.0.0.1");
+
+        // Ensure remote Xray server IP is still excluded from TUN to avoid routing loops
+        let excludes = cfg["inbounds"][0]["route_exclude_address"]
+            .as_array()
+            .expect("route_exclude_address must be an array");
+        assert!(excludes.iter().any(|v| v == "185.93.33.33/32"));
+
+        if core_mgr.find_binary().is_some() {
+            let val_res = core_mgr.validate_config(&cfg);
+            assert!(
+                val_res.is_ok(),
+                "sing-box Xray bridge config failed validation: {:?}",
                 val_res.err()
             );
         }

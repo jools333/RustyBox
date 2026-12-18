@@ -185,6 +185,7 @@ fn test_scenario_07_singbox_config_generation() {
             public_key: Some("enlGdIoYJfgX5TRxi5iQnDDFG-6TVwrPLtj00OdXvlM".to_string()),
             short_id: Some("1234".to_string()),
             tls_fragment: false,
+            ..Default::default()
         },
     );
 

@@ -5,7 +5,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
-    <application>
+    <application android:extractNativeLibs="true">
         <service
             android:name=".RustyBoxVpnService"
             android:exported="false"

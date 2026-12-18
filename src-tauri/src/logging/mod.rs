@@ -155,9 +155,19 @@ pub fn mask_secrets(input: &str) -> String {
         out = re_pwd.replace_all(&out, "${1}******${2}").to_string();
     }
 
-    // Mask JSON reality public_key fields: "public_key": "..."
-    if let Ok(re_key) = Regex::new(r#"(?i)("public_key"\s*:\s*")[^"]+(")"#) {
+    // Mask JSON reality public_key / publicKey fields: "public_key": "..." or "publicKey": "..."
+    if let Ok(re_key) = Regex::new(r#"(?i)("(?:public_key|publicKey)"\s*:\s*")[^"]+(")"#) {
         out = re_key.replace_all(&out, "${1}[MASKED-KEY]${2}").to_string();
+    }
+
+    // Mask VLESS Encryption keys in JSON ("encryption": "mlkem768...") and URIs (encryption=mlkem768...)
+    if let Ok(re_enc_json) = Regex::new(r#"(?i)("encryption"\s*:\s*")([^"]{12,})(")"#) {
+        out = re_enc_json
+            .replace_all(&out, "${1}[MASKED-KEY]${3}")
+            .to_string();
+    }
+    if let Ok(re_enc_uri) = Regex::new(r#"(?i)(encryption=)([^& \n\r\t]{12,})"#) {
+        out = re_enc_uri.replace_all(&out, "${1}[MASKED-KEY]").to_string();
     }
 
     // Mask JSON reality private_key fields: "private_key": "..."
@@ -266,5 +276,24 @@ mod tests {
         let masked_json = mask_secrets(json);
         assert!(!masked_json.contains("KeyPass123"));
         assert!(masked_json.contains("******"));
+    }
+
+    #[test]
+    fn test_mask_vless_encryption_and_xray_public_key() {
+        let uri = "vless://user@185.93.33.33:554?encryption=mlkem768x25519plus.random.0rtt.SECRETKEY123&security=none#Gemini";
+        let masked_uri = mask_secrets(uri);
+        assert!(!masked_uri.contains("SECRETKEY123"));
+        assert!(masked_uri.contains("encryption=[MASKED-KEY]"));
+
+        let xray_json = r#"{"encryption": "mlkem768x25519plus.random.0rtt.SECRETKEY123", "publicKey": "SuperPublicKeyValue123"}"#;
+        let masked_json = mask_secrets(xray_json);
+        assert!(!masked_json.contains("SECRETKEY123"));
+        assert!(!masked_json.contains("SuperPublicKeyValue123"));
+        assert!(masked_json.contains(r#""encryption": "[MASKED-KEY]""#));
+        assert!(masked_json.contains(r#""publicKey": "[MASKED-KEY]""#));
+
+        // Plain "none" encryption is not a secret and should remain readable
+        let plain_json = r#"{"encryption": "none"}"#;
+        assert_eq!(mask_secrets(plain_json), plain_json);
     }
 }

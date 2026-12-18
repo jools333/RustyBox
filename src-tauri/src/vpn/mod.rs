@@ -40,6 +40,8 @@ pub struct ConnectionStatus {
     pub work_profile: Option<Profile>,
     pub connected_since: Option<DateTime<Utc>>,
     pub error_message: Option<String>,
+    #[serde(default)]
+    pub upstream_warning: Option<String>,
 }
 
 #[derive(Clone)]
@@ -114,12 +116,19 @@ impl ConnectionManager {
             None
         };
 
+        let upstream_warning = if state == ConnectionState::Connected {
+            self.core_manager.get_upstream_warning()
+        } else {
+            None
+        };
+
         ConnectionStatus {
             state,
             active_profile,
             work_profile,
             connected_since,
             error_message,
+            upstream_warning,
         }
     }
 
@@ -243,7 +252,70 @@ impl ConnectionManager {
         }
 
         let rules = self.routing_manager.get_rules();
-        let singbox_config = self.core_manager.generate_singbox_config(
+
+        let mut xray_bridge_ports: std::collections::HashMap<&str, u16> =
+            std::collections::HashMap::new();
+        let mut xray_targets: Vec<crate::core::xray::XrayBridgeTarget<'_>> = Vec::new();
+
+        if profile.requires_xray() {
+            let port = match crate::core::xray::pick_free_loopback_port() {
+                Ok(p) => p,
+                Err(e) => {
+                    let err_msg = format!("Failed to allocate local port for Xray bridge: {}", e);
+                    self.set_error(&err_msg);
+                    return Err(VpnError::Core(err_msg));
+                }
+            };
+            xray_bridge_ports.insert("proxy", port);
+            xray_targets.push(crate::core::xray::XrayBridgeTarget {
+                tag: "proxy",
+                profile: &profile,
+                local_port: port,
+            });
+        }
+
+        if let Some(ref work) = work_profile {
+            if work.requires_xray() {
+                let port = match crate::core::xray::pick_free_loopback_port() {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let err_msg =
+                            format!("Failed to allocate local port for Work Xray bridge: {}", e);
+                        self.set_error(&err_msg);
+                        return Err(VpnError::Core(err_msg));
+                    }
+                };
+                xray_bridge_ports.insert("work", port);
+                xray_targets.push(crate::core::xray::XrayBridgeTarget {
+                    tag: "work",
+                    profile: work,
+                    local_port: port,
+                });
+            }
+        }
+
+        let (xray_config, xray_ports) = if !xray_targets.is_empty() {
+            let ports: Vec<u16> = xray_targets.iter().map(|t| t.local_port).collect();
+            self.log_manager.add_log(
+                "info",
+                &format!(
+                    "Profile requires Xray-core (VLESS Encryption / finalmask); using local SOCKS5 bridge on port(s) {:?}",
+                    ports
+                ),
+            );
+            match crate::core::xray::generate_xray_config(&xray_targets, &cfg.log_level) {
+                Ok(xcfg) => (Some(xcfg), ports),
+                Err(e) => {
+                    let err_msg = format!("Failed to generate Xray config: {}", e);
+                    self.set_error(&err_msg);
+                    return Err(VpnError::Core(err_msg));
+                }
+            }
+        } else {
+            (None, Vec::new())
+        };
+
+        let singbox_config = self.core_manager.generate_singbox_config_with_xray(
             &profile,
             work_profile.as_ref(),
             cfg.routing_mode,
@@ -256,9 +328,14 @@ impl ConnectionManager {
             &cfg.log_level,
             cfg.disable_ipv6,
             &cfg.tun_exclude_cidrs,
+            &xray_bridge_ports,
         );
 
-        match self.core_manager.start_core(singbox_config).await {
+        match self
+            .core_manager
+            .start_core_with_xray(singbox_config, xray_config, xray_ports)
+            .await
+        {
             Ok(_) => {
                 if let Ok(mut state) = self.state.write() {
                     *state = ConnectionState::Connected;

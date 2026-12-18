@@ -13,10 +13,14 @@ elif [ "$TARGET" = "aarch64-apple-darwin" ]; then
     ARCH_ARG="arm64"
 fi
 
-# 1. Ensure sing-box is downloaded
+# 1. Ensure sing-box and xray are downloaded
 if [ ! -f "bin/sing-box" ]; then
     echo "sing-box binary not found. Downloading..."
     ./scripts/download-singbox.sh 1.14.8 bin "$ARCH_ARG"
+fi
+if [ ! -f "bin/xray" ]; then
+    echo "xray binary not found. Downloading..."
+    ./scripts/download-xray.sh 26.11.9 bin "${ARCH_ARG:-$(uname -m)}"
 fi
 
 # 2. Build frontend

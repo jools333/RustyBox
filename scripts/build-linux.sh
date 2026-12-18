@@ -3,10 +3,14 @@ set -euo pipefail
 
 echo "=== Building RustyBox (Linux) ==="
 
-# 1. Ensure sing-box is downloaded
+# 1. Ensure sing-box and xray are downloaded
 if [ ! -f "bin/sing-box" ]; then
     echo "sing-box binary not found. Downloading..."
     ./scripts/download-singbox.sh
+fi
+if [ ! -f "bin/xray" ]; then
+    echo "xray binary not found. Downloading..."
+    ./scripts/download-xray.sh
 fi
 
 # 2. Build frontend

@@ -25,6 +25,7 @@ import javax.crypto.spec.GCMParameterSpec
 @InvokeArg
 class StartVpnArgs {
     lateinit var config: String
+    var xrayConfig: String? = null
 }
 
 @InvokeArg
@@ -35,6 +36,7 @@ class OpenUrlArgs {
 @TauriPlugin
 class VpnPlugin(private val activity: Activity) : Plugin(activity) {
     private var pendingConfig: String? = null
+    private var pendingXrayConfig: String? = null
 
     @Command
     fun startVpn(invoke: Invoke) {
@@ -42,9 +44,10 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         val prepareIntent = VpnService.prepare(activity)
         if (prepareIntent != null) {
             pendingConfig = args.config
+            pendingXrayConfig = args.xrayConfig
             startActivityForResult(invoke, prepareIntent, "onVpnPermissionResult")
         } else {
-            launchVpnService(args.config)
+            launchVpnService(args.config, args.xrayConfig)
             val ret = JSObject()
             ret.put("started", true)
             invoke.resolve(ret)
@@ -54,9 +57,11 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
     @ActivityCallback
     fun onVpnPermissionResult(invoke: Invoke, result: ActivityResult) {
         val config = pendingConfig
+        val xrayConfig = pendingXrayConfig
         pendingConfig = null
+        pendingXrayConfig = null
         if (result.resultCode == Activity.RESULT_OK && config != null) {
-            launchVpnService(config)
+            launchVpnService(config, xrayConfig)
             val ret = JSObject()
             ret.put("started", true)
             invoke.resolve(ret)
@@ -182,10 +187,13 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    private fun launchVpnService(config: String) {
+    private fun launchVpnService(config: String, xrayConfig: String?) {
         val intent = Intent(activity, RustyBoxVpnService::class.java).apply {
             action = RustyBoxVpnService.ACTION_START
             putExtra(RustyBoxVpnService.EXTRA_CONFIG, config)
+            if (!xrayConfig.isNullOrBlank()) {
+                putExtra(RustyBoxVpnService.EXTRA_XRAY_CONFIG, xrayConfig)
+            }
         }
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
             activity.startForegroundService(intent)

@@ -8,6 +8,8 @@ use tauri::{
 #[serde(rename_all = "camelCase")]
 pub struct StartVpnRequest {
     pub config: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub xray_config: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -29,17 +31,23 @@ pub struct RustyBoxVpn<R: Runtime> {
 }
 
 impl<R: Runtime> RustyBoxVpn<R> {
-    pub fn start_vpn(&self, config: String) -> Result<(), String> {
+    pub fn start_vpn(&self, config: String, xray_config: Option<String>) -> Result<(), String> {
         #[cfg(target_os = "android")]
         {
             self.handle
-                .run_mobile_plugin::<serde_json::Value>("startVpn", StartVpnRequest { config })
+                .run_mobile_plugin::<serde_json::Value>(
+                    "startVpn",
+                    StartVpnRequest {
+                        config,
+                        xray_config,
+                    },
+                )
                 .map(|_| ())
                 .map_err(|e| e.to_string())
         }
         #[cfg(not(target_os = "android"))]
         {
-            let _ = config;
+            let _ = (config, xray_config);
             Err("Android VPN plugin is only supported on Android".to_string())
         }
     }

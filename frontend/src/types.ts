@@ -1,4 +1,4 @@
-export const APP_VERSION = "0.1.42";
+export const APP_VERSION = "0.1.43";
 
 export type ConnectionState = "disconnected" | "starting" | "connected" | "stopping" | "error";
 
@@ -13,6 +13,13 @@ export interface VlessConfig {
   public_key?: string;
   short_id?: string;
   tls_fragment?: boolean;
+  encryption?: string;
+  finalmask?: string;
+  spider_x?: string;
+  header_type?: string;
+  path?: string;
+  host?: string;
+  service_name?: string;
 }
 
 export interface ShadowsocksConfig {
@@ -111,6 +118,7 @@ export interface ConnectionStatus {
   work_profile?: Profile | null;
   connected_since: string | null;
   error_message: string | null;
+  upstream_warning?: string | null;
 }
 
 export interface HostsEntries {

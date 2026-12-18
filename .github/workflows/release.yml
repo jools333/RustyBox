@@ -87,17 +87,19 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Download sing-box and drivers (Windows)
+      - name: Download sing-box, xray, and drivers (Windows)
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
           .\scripts\download-singbox.ps1
+          .\scripts\download-xray.ps1
 
-      - name: Download sing-box (Linux / macOS)
+      - name: Download sing-box and xray (Linux / macOS)
         if: matrix.os == 'ubuntu-22.04' || matrix.os == 'macos-latest'
         run: |
-          chmod +x ./scripts/download-singbox.sh
+          chmod +x ./scripts/download-singbox.sh ./scripts/download-xray.sh
           ./scripts/download-singbox.sh 1.14.8 bin ${{ matrix.singbox_arch || '' }}
+          ./scripts/download-xray.sh 26.11.9 bin ${{ matrix.singbox_arch || '' }}
 
       - name: Install frontend dependencies
         shell: bash
@@ -167,9 +169,12 @@ jobs:
         with:
           go-version: '1.23'
 
-      - name: Build libbox.aar for Android
+      - name: Build libbox.aar and download libxray.so for Android
         run: |
           mkdir -p src-tauri/plugins/rustybox-vpn/android/libs
+          mkdir -p src-tauri/plugins/rustybox-vpn/android/src/main/jniLibs/arm64-v8a
+          chmod +x ./scripts/download-xray.sh
+          ./scripts/download-xray.sh 26.11.9 src-tauri/plugins/rustybox-vpn/android/src/main/jniLibs/arm64-v8a arm64 android
           export PATH="$(go env GOPATH)/bin:$PATH"
           go install github.com/sagernet/gomobile/cmd/gomobile@v0.1.4
           gomobile init

@@ -252,6 +252,16 @@ export const ConnectionPanel: React.FC<ConnectionPanelProps> = ({
           </div>
         )}
 
+        {status.state === "connected" && status.upstream_warning && (
+          <div className="p-3 bg-amber-950/40 border border-amber-700/60 rounded-xl flex items-start gap-2.5 text-amber-200 text-xs">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
+            <div className="flex-1 break-words">
+              <span className="font-semibold block text-amber-100">Upstream Unreachable</span>
+              {status.upstream_warning}
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-2 gap-2 text-xs">
           <div className="p-3 bg-slate-900/60 border border-slate-800 rounded-xl flex items-center gap-2">
             <Clock className="w-4 h-4 text-orange-400 shrink-0" />

@@ -19,10 +19,14 @@ if (Test-Path "C:\Users\lotarev\.w64devkit\bin") {
 }
 $env:CARGO_INCREMENTAL = "0"
 
-# 1. Ensure sing-box and wintun are present
+# 1. Ensure sing-box, xray, and wintun are present
 if (-not (Test-Path "bin\sing-box.exe") -or -not (Test-Path "bin\wintun.dll")) {
     Write-Host "sing-box or wintun driver not found in .\bin. Downloading..." -ForegroundColor Yellow
     & .\scripts\download-singbox.ps1
+}
+if (-not (Test-Path "bin\xray.exe")) {
+    Write-Host "xray.exe not found in .\bin. Downloading..." -ForegroundColor Yellow
+    & .\scripts\download-xray.ps1
 }
 
 # 2. Build frontend

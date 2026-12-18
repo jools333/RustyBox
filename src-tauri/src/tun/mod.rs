@@ -256,8 +256,12 @@ impl TunManager {
         let _ = interface_name;
         #[cfg(target_os = "linux")]
         {
-            // Remove an orphaned TUN left by a previous crash, together with the
-            // policy-routing rules/table installed by sing-box auto_route.
+            // Remove an orphaned TUN left by a previous crash, together with its
+            // systemd-resolved per-link DNS (~.) and policy-routing rules/table.
+            let _ = std::process::Command::new("resolvectl")
+                .args(["revert", interface_name])
+                .output();
+
             let iface_exists = std::process::Command::new("ip")
                 .args(["link", "show", interface_name])
                 .output()

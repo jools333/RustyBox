@@ -453,6 +453,13 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
         public_key: editReality ? (editPublicKey.trim() || undefined) : undefined,
         short_id: editReality ? (editShortId.trim() || undefined) : undefined,
         tls_fragment: prevVless.tls_fragment,
+        encryption: prevVless.encryption,
+        finalmask: prevVless.finalmask,
+        spider_x: prevVless.spider_x,
+        header_type: prevVless.header_type,
+        path: prevVless.path,
+        host: prevVless.host,
+        service_name: prevVless.service_name,
       };
 
       updatedProtocol = { type: "Vless", ...vlessCfg };
@@ -539,6 +546,13 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
     const isOpenvpn = p.protocol.type === "Openvpn";
     const isSsh = p.protocol.type === "Ssh";
     const isReality = isVless && (p.protocol as VlessConfig).reality;
+    const vlessCfg = isVless ? (p.protocol as VlessConfig) : null;
+    const usesXray =
+      vlessCfg !== null &&
+      ((!!vlessCfg.encryption && vlessCfg.encryption.toLowerCase() !== "none") ||
+        (!!vlessCfg.finalmask && !vlessCfg.tls_fragment) ||
+        vlessCfg.network?.toLowerCase() === "xhttp" ||
+        vlessCfg.network?.toLowerCase() === "splithttp");
     const ovpnProto = isOpenvpn
       ? (p.protocol as OpenvpnConfig).proto?.toUpperCase()
       : "";
@@ -594,6 +608,11 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
               {isReality && (
                 <span className="px-1.5 py-0.2 text-[9px] font-mono rounded bg-emerald-950 text-emerald-400 border border-emerald-800/50">
                   REALITY
+                </span>
+              )}
+              {usesXray && (
+                <span className="px-1.5 py-0.2 text-[9px] font-mono rounded bg-violet-950 text-violet-300 border border-violet-700/50">
+                  XRAY
                 </span>
               )}
               {isVless && (p.protocol as VlessConfig).flow && (

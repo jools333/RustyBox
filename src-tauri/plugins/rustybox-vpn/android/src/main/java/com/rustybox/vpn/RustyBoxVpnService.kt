@@ -36,6 +36,7 @@ class RustyBoxVpnService : VpnService() {
         const val ACTION_START = "com.rustybox.vpn.START"
         const val ACTION_STOP = "com.rustybox.vpn.STOP"
         const val EXTRA_CONFIG = "config"
+        const val EXTRA_XRAY_CONFIG = "xray_config"
         private const val CHANNEL_ID = "rustybox_vpn_channel"
         private const val NOTIFICATION_ID = 1
 
@@ -51,14 +52,17 @@ class RustyBoxVpnService : VpnService() {
     private var commandServer: CommandServer? = null
     private var tunFd: ParcelFileDescriptor? = null
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private var xrayProcess: Process? = null
+    private var xrayConfigFile: java.io.File? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
                 val config = intent.getStringExtra(EXTRA_CONFIG) ?: return START_NOT_STICKY
+                val xrayConfig = intent.getStringExtra(EXTRA_XRAY_CONFIG)
                 startForegroundNotification()
                 Thread {
-                    startBox(config)
+                    startBox(config, xrayConfig)
                 }.start()
             }
             ACTION_STOP -> {
@@ -97,10 +101,14 @@ class RustyBoxVpnService : VpnService() {
     }
 
     @Synchronized
-    private fun startBox(configJson: String) {
+    private fun startBox(configJson: String, xrayConfigJson: String?) {
         stopBox()
         lastError = null
         try {
+            if (!xrayConfigJson.isNullOrBlank()) {
+                startXraySidecar(xrayConfigJson)
+            }
+
             val setupOptions = SetupOptions().apply {
                 basePath = filesDir.absolutePath
                 workingPath = filesDir.absolutePath
@@ -313,6 +321,88 @@ class RustyBoxVpnService : VpnService() {
         override fun next(): String = if (idx < items.size) items[idx++] else ""
     }
 
+    private fun startXraySidecar(xrayConfigJson: String) {
+        val nativeLibDir = applicationInfo.nativeLibraryDir
+        val xrayBin = java.io.File(nativeLibDir, "libxray.so")
+        if (!xrayBin.exists()) {
+            throw IllegalStateException(
+                "libxray.so not found in $nativeLibDir (required for VLESS Encryption / finalmask profiles)"
+            )
+        }
+
+        val cfgFile = java.io.File(filesDir, "xray_config.json")
+        cfgFile.writeText(xrayConfigJson)
+        cfgFile.setReadable(false, false)
+        cfgFile.setReadable(true, true)
+        cfgFile.setWritable(false, false)
+        cfgFile.setWritable(true, true)
+        xrayConfigFile = cfgFile
+
+        val ports = mutableListOf<Int>()
+        try {
+            val root = org.json.JSONObject(xrayConfigJson)
+            val inbounds = root.optJSONArray("inbounds")
+            if (inbounds != null) {
+                for (i in 0 until inbounds.length()) {
+                    val p = inbounds.optJSONObject(i)?.optInt("port", 0) ?: 0
+                    if (p > 0) ports.add(p)
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        val pb = ProcessBuilder(xrayBin.absolutePath, "run", "-c", cfgFile.absolutePath)
+            .directory(filesDir)
+            .redirectErrorStream(true)
+        val proc = pb.start()
+        xrayProcess = proc
+
+        val recentLogs = java.util.Collections.synchronizedList(mutableListOf<String>())
+        Thread {
+            try {
+                proc.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { line ->
+                        android.util.Log.d("RustyBoxXray", line)
+                        if (recentLogs.size >= 20) {
+                            recentLogs.removeAt(0)
+                        }
+                        recentLogs.add(line)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        val deadline = System.currentTimeMillis() + 5000L
+        while (System.currentTimeMillis() < deadline) {
+            if (!proc.isAlive) {
+                val exitCode = try { proc.exitValue() } catch (_: Exception) { -1 }
+                val tail = recentLogs.takeLast(3).joinToString(" | ")
+                throw IllegalStateException("xray sidecar exited during startup ($exitCode): $tail")
+            }
+
+            val allReady = ports.isEmpty() || ports.all { port ->
+                try {
+                    java.net.Socket().use { sock ->
+                        sock.connect(java.net.InetSocketAddress("127.0.0.1", port), 150)
+                    }
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            if (allReady) {
+                return
+            }
+            Thread.sleep(50)
+        }
+
+        throw IllegalStateException("Timed out waiting for xray sidecar SOCKS5 bridge")
+    }
+
     @Synchronized
     private fun stopBox() {
         try {
@@ -329,6 +419,23 @@ class RustyBoxVpnService : VpnService() {
         } catch (_: Exception) {
         }
         tunFd = null
+        try {
+            xrayProcess?.let { proc ->
+                proc.destroy()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    if (!proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                        proc.destroyForcibly()
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        xrayProcess = null
+        try {
+            xrayConfigFile?.delete()
+        } catch (_: Exception) {
+        }
+        xrayConfigFile = null
         isRunning = false
     }
 

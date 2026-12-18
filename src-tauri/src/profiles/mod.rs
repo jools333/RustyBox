@@ -52,7 +52,7 @@ pub struct OpenvpnConfig {
     pub has_client_key: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct VlessConfig {
     pub uuid: String,
     pub flow: Option<String>,
@@ -65,6 +65,52 @@ pub struct VlessConfig {
     pub short_id: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tls_fragment: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finalmask: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spider_x: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_name: Option<String>,
+}
+
+impl VlessConfig {
+    /// Returns true when this profile relies on Xray-core features that
+    /// official sing-box 1.14 does not natively support (VLESS Encryption,
+    /// non-fragment finalmask such as `header-custom`, or `xhttp` transport).
+    pub fn requires_xray(&self) -> bool {
+        let has_vless_encryption = self
+            .encryption
+            .as_deref()
+            .map(str::trim)
+            .map(|e| !e.is_empty() && !e.eq_ignore_ascii_case("none"))
+            .unwrap_or(false);
+        if has_vless_encryption {
+            return true;
+        }
+
+        if let Some(ref fm) = self.finalmask {
+            if finalmask_requires_xray(fm) {
+                return true;
+            }
+        }
+
+        if let Some(ref net) = self.network {
+            let lowered = net.trim().to_ascii_lowercase();
+            if lowered == "xhttp" || lowered == "splithttp" {
+                return true;
+            }
+        }
+
+        false
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -183,6 +229,10 @@ impl Profile {
             mtu: None,
             subscription_id: None,
         }
+    }
+
+    pub fn requires_xray(&self) -> bool {
+        matches!(&self.protocol, ProtocolConfig::Vless(cfg) if cfg.requires_xray())
     }
 
     /// Returns a copy of the profile with secret fields stripped for safe IPC/UI display.
@@ -433,6 +483,13 @@ fn parse_vless_uri(raw_uri: &str) -> Result<Profile, ProfileError> {
     let mut network = None;
     let mut mtu = None;
     let mut tls_fragment = false;
+    let mut encryption = None;
+    let mut finalmask = None;
+    let mut spider_x = None;
+    let mut header_type = None;
+    let mut path = None;
+    let mut host_header = None;
+    let mut service_name = None;
 
     for (k, v) in url.query_pairs() {
         match k.as_ref() {
@@ -441,14 +498,31 @@ fn parse_vless_uri(raw_uri: &str) -> Result<Profile, ProfileError> {
             "fp" => fp = Some(v.to_string()),
             "pbk" => pbk = Some(v.to_string()),
             "sid" => sid = Some(v.to_string()),
+            "spx" if !v.trim().is_empty() => spider_x = Some(v.to_string()),
             "flow" if !v.is_empty() => {
                 flow = Some(v.to_string());
             }
             "type" => network = Some(v.to_string()),
+            "headerType" if !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("none") => {
+                header_type = Some(v.to_string());
+            }
+            "path" if !v.trim().is_empty() => path = Some(v.to_string()),
+            "host" if !v.trim().is_empty() => host_header = Some(v.to_string()),
+            "serviceName" if !v.trim().is_empty() => service_name = Some(v.to_string()),
             "mtu" => mtu = v.parse::<u32>().ok(),
+            "encryption" => {
+                let trimmed = v.trim();
+                if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("none") {
+                    encryption = Some(trimmed.to_string());
+                }
+            }
             "fm" => {
-                if has_fragment_finalmask(&v) {
-                    tls_fragment = true;
+                let trimmed = v.trim();
+                if !trimmed.is_empty() {
+                    finalmask = Some(trimmed.to_string());
+                    if has_fragment_finalmask(trimmed) {
+                        tls_fragment = true;
+                    }
                 }
             }
             "fragment" => {
@@ -492,6 +566,13 @@ fn parse_vless_uri(raw_uri: &str) -> Result<Profile, ProfileError> {
         public_key: pbk,
         short_id: sid,
         tls_fragment,
+        encryption,
+        finalmask,
+        spider_x,
+        header_type,
+        path,
+        host: host_header,
+        service_name,
     };
 
     Ok(Profile {
@@ -525,6 +606,45 @@ fn has_fragment_finalmask(value: &str) -> bool {
         return false;
     }
     trimmed.to_ascii_lowercase().contains("fragment")
+}
+
+/// Returns true if a `fm` (finalmask) JSON payload contains masks that
+/// sing-box 1.14 cannot emulate via `tls.fragment` (e.g. `header-custom`,
+/// `noise`, `mkcp`, `salamander`, or any `udp` mask).
+pub fn finalmask_requires_xray(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(trimmed)
+    else {
+        return false;
+    };
+
+    if let Some(udp_arr) = map.get("udp").and_then(|v| v.as_array()) {
+        if !udp_arr.is_empty() {
+            return true;
+        }
+    }
+
+    if let Some(tcp_arr) = map.get("tcp").and_then(|v| v.as_array()) {
+        if tcp_arr.iter().any(|entry| {
+            entry
+                .get("type")
+                .and_then(|t| t.as_str())
+                .map(|t| !t.eq_ignore_ascii_case("fragment"))
+                .unwrap_or(true)
+        }) {
+            return true;
+        }
+    }
+
+    map.iter().any(|(k, v)| {
+        k != "tcp"
+            && k != "udp"
+            && !v.is_null()
+            && v.as_array().map(|a| !a.is_empty()).unwrap_or(true)
+    })
 }
 
 fn decode_base64_flexible(input: &str) -> Result<Vec<u8>, ProfileError> {
@@ -1831,6 +1951,7 @@ verify-x509-name "my-vpn-server" name
     fn test_parse_vless_uri_with_finalmask_fragment() {
         let uri = "vless://b831381d-6324-4d53-ad4f-8cda98b3f811@45.145.40.13:443?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision&fm=%7B%22tcp%22%3A%5B%7B%22type%22%3A%22fragment%22%2C%22settings%22%3A%7B%22packets%22%3A%22tlshello%22%2C%22lengths%22%3A%5B%2210-20%22%5D%7D%7D%5D%7D&sni=192.0.2.1&fp=firefox&pbk=testpbk123&sid=abcd#Germany";
         let profile = parse_profile_uri(uri).expect("should parse VLESS URI with fm");
+        assert!(!profile.requires_xray());
         match profile.protocol {
             ProtocolConfig::Vless(cfg) => {
                 assert!(cfg.tls_fragment);
@@ -1846,6 +1967,33 @@ verify-x509-name "my-vpn-server" name
         match profile_no_fm.protocol {
             ProtocolConfig::Vless(cfg) => {
                 assert!(!cfg.tls_fragment);
+                assert!(!cfg.requires_xray());
+            }
+            _ => panic!("Expected Vless protocol"),
+        }
+    }
+
+    #[test]
+    fn test_parse_vless_uri_with_encryption_and_header_custom_finalmask() {
+        let uri = "vless://b831381d-6324-4d53-ad4f-8cda98b3f811@185.93.33.33:554?encryption=mlkem768x25519plus.random.0rtt.TESTKEY1234567890&security=none&type=tcp&headerType=none&flow=xtls-rprx-vision&fm=%7B%22tcp%22%3A%5B%7B%22type%22%3A%22header-custom%22%2C%22settings%22%3A%7B%22clients%22%3A%5B%5B%7B%22type%22%3A%22hex%22%2C%22packet%22%3A%224f5054494f4e53%22%7D%5D%5D%7D%7D%5D%7D#Gemini";
+        let profile = parse_profile_uri(uri).expect("should parse VLESS Encryption URI");
+        assert!(profile.requires_xray());
+        match profile.protocol {
+            ProtocolConfig::Vless(cfg) => {
+                assert!(!cfg.tls);
+                assert!(!cfg.reality);
+                assert!(!cfg.tls_fragment);
+                assert_eq!(cfg.flow.as_deref(), Some("xtls-rprx-vision"));
+                assert_eq!(
+                    cfg.encryption.as_deref(),
+                    Some("mlkem768x25519plus.random.0rtt.TESTKEY1234567890")
+                );
+                assert!(cfg
+                    .finalmask
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("header-custom"));
+                assert!(cfg.requires_xray());
             }
             _ => panic!("Expected Vless protocol"),
         }

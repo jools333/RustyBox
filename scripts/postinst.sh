@@ -22,6 +22,18 @@ case "$1" in
             fi
         done
 
+        XRAY_CANDIDATES="
+            /usr/lib/rustybox/bin/xray
+            /usr/lib/RustyBox/bin/xray
+            /usr/lib/rustybox/xray
+            /usr/lib/com.rustybox.app/bin/xray
+        "
+        for xbin in $XRAY_CANDIDATES; do
+            if [ -f "$xbin" ]; then
+                chmod 755 "$xbin"
+            fi
+        done
+
         # Automatically configure Polkit rule for systemd-resolved.
         # When sing-box uses TUN in auto_route mode, it configures per-link DNS via D-Bus / resolvectl.
         # This rule allows active local desktop users to apply TUN DNS settings without password prompts.

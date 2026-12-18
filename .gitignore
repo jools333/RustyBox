@@ -11,13 +11,16 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# Downloaded binaries & drivers (obtained via scripts/download-singbox.*)
+# Downloaded binaries & drivers (obtained via scripts/download-singbox.* / download-xray.*)
 /bin/sing-box
 /bin/sing-box.exe
+/bin/xray
+/bin/xray.exe
 /bin/wintun.dll
 /bin/wintun.zip
 /bin/*.tar.gz
 /bin/*.zip
+/src-tauri/plugins/rustybox-vpn/android/src/main/jniLibs/
 
 # Temporary tools & devkits
 /tools/
